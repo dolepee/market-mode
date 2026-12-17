@@ -2,11 +2,23 @@
 
 Built by [dolepee](https://github.com/dolepee). Local Fiber development-lab checkout for one prepared booth, with a buyer view, an authenticated cashier, and read-only shift review.
 
+## Judge check in 60 seconds
+
+1. Open the [recorded cashier walkthrough](https://market-mode.dolepee.com/walkthrough/shared/) while signed out. Select Buyer A paid, Buyer B paid, and Relay stopped.
+2. Check one pickup per paid order and no debit or pickup on refusal. The [public evidence report](https://market-mode.dolepee.com/report/) states exactly what the earlier lab verified.
+3. No wallet or payment is needed for the replay or offline checks below. The deeper native check is a separate isolated x86-64 Linux lab with dependencies; the public site does not run the live cashier.
+
 ## What it does
 
-Two separately funded payer sessions can make devnet payments through a local Fiber relay and one shared cashier ledger while CKB chain RPC is unavailable. The buyer's funding and an available local route are still required. Relay loss stops new sends. An unresolved original also pauses new sends sharing the route: keep the original, don't pay again, and don't release that order. With the cashier already running, an earlier verified order can still be collected if its saved invoice, channel evidence and recorded times agree. The app records a pickup once; that record isn't proof that goods changed hands.
+Two separately funded payer sessions can make devnet payments through a local Fiber relay and one shared cashier ledger while CKB chain RPC is unavailable. The buyer's funding and an available local route are still required. Relay loss stops new sends. An unresolved original pauses new sends sharing the route. There is no operator override: keep the original order, do not pay or release it again, and ask the booth lead to review it. Missing original channel evidence is not repaired using a later read. The authenticated queue separates Ready, Checking and Needs review; a queue entry cannot authorize handoff. Individual invalid records do not hide valid orders while the ledger is healthy. With the cashier already running, an earlier verified order can still be collected if its saved invoice, channel evidence and recorded times agree. The app records a pickup once; that record isn't proof that goods changed hands.
 
 The [Judge Desk](https://market-mode.dolepee.com/walkthrough/) serves recorded playback, not a live checkout. The [native lab evidence report](https://market-mode.dolepee.com/report/) describes an earlier controlled run, not a fresh native test of every later source change. No mainnet funds, automatic refunds, live venue pilot, or physical phone result is claimed. This source snapshot does not include internal operator setup, private reports, old Git history, captured receipts, raw logs, keys, or account data.
+
+## Public source provenance and permissions
+
+- Dec 17, 2026: clean public source and offline verification first published at [66e3ac6](https://github.com/dolepee/market-mode/commit/66e3ac671d370e055e652bb53d15b91f8d145ebc). This is the date of the clean public snapshot, not the first implementation date.
+- Dec 17, 2026: [cashier queue](https://github.com/dolepee/market-mode/pull/1), [clock safety](https://github.com/dolepee/market-mode/pull/2), and [cold pickup continuity](https://github.com/dolepee/market-mode/pull/3) landed as separately reviewable changes. These dated public links document milestones, not an organizer eligibility determination.
+- The repository is public for inspection. No open-source license is declared; this is not a grant of redistribution rights.
 
 ## Offline tests
 

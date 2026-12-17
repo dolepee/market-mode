@@ -56,7 +56,7 @@ try:
                 q=ctx.request.get(base+"/api/cashier/queue")
                 assert q.status==200 and q.headers["cache-control"]=="no-store"
                 assert ctx.request.get(base+"/api/cashier/queue?order=other").status==400
-                assert set(q.json())=={"ready","checking","clipped"}
+                assert set(q.json())=={"ready","checking","review","clipped","scan_limited"}
                 for row in q.json()["ready"]+q.json()["checking"]:
                     assert set(row)=={"item","reference","opened_at"}
                 for row in (a,b,lost):
@@ -85,6 +85,17 @@ try:
                 pg.locator("#pickup-input").fill(b["pickup_code"])
                 pg.locator("#pickup-form button").click()
                 expect(checking).to_have_text("None");expect(ready).to_contain_text("Iced Oat Latte")
+                # One legacy receipt cannot hide a different verified order.
+                original_a=F.store.get(a["id"])["receipt"]
+                with F.store.lock,F.store.db:
+                    F.store.db.execute("UPDATE booth_orders SET receipt=NULL WHERE id=?",(a["id"],))
+                pg.locator("#queue-refresh").click()
+                expect(pg.locator("#queue-review")).to_contain_text("Night Shift Cold Brew")
+                expect(ready).to_contain_text("Iced Oat Latte")
+                expect(ready).not_to_contain_text("Night Shift Cold Brew")
+                assert a["pickup_code"] not in pg.locator("#cashier-queue").inner_text()
+                with F.store.lock,F.store.db:
+                    F.store.db.execute("UPDATE booth_orders SET receipt=? WHERE id=?",(original_a,a["id"]))
                 handoff=pg.get_by_role("button",name="Confirm handoff",exact=False)
                 handoff.click()
                 expect(ready).not_to_contain_text("Iced Oat Latte")
@@ -98,14 +109,14 @@ try:
                 assert pg.evaluate("document.documentElement.scrollWidth===window.innerWidth")
                 with F.store.lock,F.store.db:
                     F.store.db.execute("UPDATE booth_orders SET receipt=? WHERE id=?",(None,a["id"]))
-                assert ctx.request.get(base+"/api/cashier/queue").status==503
+                assert ctx.request.get(base+"/api/cashier/queue").status==200
                 pg.locator("#queue-refresh").click()
-                expect(pg.locator("#queue-message")).to_contain_text("Queue unavailable")
+                expect(pg.locator("#queue-review")).to_contain_text("Night Shift Cold Brew")
                 expect(ready).not_to_contain_text("Night Shift Cold Brew")
                 assert F.rail.sent==2
                 browser.close()
         finally:
             server.shutdown();thread.join(timeout=3)
-    print("PASS: real localhost cashier and Chromium mobile queue; auth, minimal data, concurrent lanes, reload, native-mock reconciliation, one existing handoff, no new dispatch, refused excluded.")
+    print("PASS: real localhost cashier and Chromium mobile queue; auth, minimal data, three lanes and row isolation, reload, native-mock reconciliation, one existing handoff, no new dispatch, refused excluded.")
 finally:
     F.doCleanups()

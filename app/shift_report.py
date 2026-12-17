@@ -74,6 +74,35 @@ def verified_receipt(row):
     return receipt, received, fee, total
 
 
+def valid_dispatch_snapshot(before):
+    """Validate both distinct, idle, mirrored hops of the pre-send baseline."""
+    try:
+        hops=[]
+        for a,b in (("buyer","router"),("router","vendor")):
+            x,y=before[a][b],before[b][a]
+            for edge in (x,y):
+                if (not HASH.fullmatch(edge["id"]) or not HASH.fullmatch(edge["commitment"])
+                    or not isinstance(edge["funding_outpoint"],str) or not edge["funding_outpoint"]
+                    or any(type(edge[k]) is not int or edge[k]<0 for k in ("local","remote"))
+                    or any(type(edge[k]) is not int or edge[k]!=0 for k in ("pending","hold_out","hold_in"))):
+                    return False
+            if (x["id"],x["funding_outpoint"],x["local"],x["remote"])!=(y["id"],y["funding_outpoint"],y["remote"],y["local"]):
+                return False
+            hops.append(x["funding_outpoint"])
+        return hops[0]!=hops[1]
+    except (KeyError,TypeError,ValueError):
+        return False
+
+
+def saved_dispatch_snapshot(row):
+    """Never replace the original baseline with observations collected later."""
+    try:
+        before=json.loads(row["prior"])
+        return before if valid_dispatch_snapshot(before) else None
+    except (KeyError,TypeError,ValueError):
+        return None
+
+
 def validated_checkout_receipt(row):
     """Validate the persisted receipt against the immutable checkout and all four local proof edges."""
     if row["state"] != "settled" or not row["receipt"] or not PICKUP.fullmatch(row["pickup"]):
@@ -84,7 +113,9 @@ def validated_checkout_receipt(row):
             return None
         # Compare only with the original durable local dispatch snapshot;
         # this does not contact Fiber or independently authenticate the ledger.
-        snapshot=json.loads(row["prior"])
+        snapshot=saved_dispatch_snapshot(row)
+        if snapshot is None:
+            return None
         proof=receipt["mirrored_commitments"]
         expected={("buyer","router"):-total,("router","buyer"):total,
                   ("router","vendor"):-received,("vendor","router"):received}
@@ -202,6 +233,9 @@ def summarize(rows, names, start, end, observed):
         elif state in ("paying","verifying"):
             if row["receipt"] is not None or row["served_at"] is not None or label["pickup_code"] is None:
                 lists["needs_review"].append({**label, "reason": "Unresolved order has inconsistent receipt or handoff data."})
+                continue
+            if saved_dispatch_snapshot(row) is None:
+                lists["needs_review"].append({**label, "reason": "Original pre-payment channel record is missing or invalid. Do not retry or release."})
                 continue
             lists["unresolved_now"].append({**label, "opened_at":row["created"], "opened_before_shift":created < start})
         elif state in ("ready","not_sent"):
