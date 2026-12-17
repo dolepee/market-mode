@@ -3,7 +3,7 @@ import contextlib, http.server, os, pathlib, socket, ssl, subprocess, sys, threa
 from playwright.sync_api import sync_playwright, expect
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'app'))
 import market
-from multi_payer import Payer, SharedPayerStore, ingress
+from multi_payer import Payer, CashierRecovery, shared_https_checkout
 
 def accept(env):
     assert market.no_wan_namespace()
@@ -34,22 +34,9 @@ def accept(env):
     ports={'buyer_a':4380,'buyer_b':4381,'cashier':4382}
     roots={name:f'https://127.0.0.1:{port}' for name,port in ports.items()}
     payers={'buyer_a':Payer(localport('buyer'),ids['buyer']),'buyer_b':Payer(localport('buyer_b'),ids['buyer_b'])}
-    @contextlib.contextmanager
     def serve():
-        db=SharedPayerStore(ledger,payers)
-        owned=[]
-        try:
-            for lane,p in ports.items():
-                server=http.server.ThreadingHTTPServer(('127.0.0.1',p),ingress(db,lane,p,key,f'127.0.0.1:{p}'))
-                server.socket=context.wrap_socket(server.socket,server_side=True)
-                thread=threading.Thread(target=server.serve_forever,daemon=True)
-                thread.start()
-                owned.append((server,thread))
-            yield db
-        finally:
-            for server,thread in owned:
-                server.shutdown();server.server_close();thread.join(timeout=3)
-            db.db.close()
+        return shared_https_checkout(ledger,payers,ports,key,context,
+                                     router_key=ids["router"],vendor_key=ids["vendor"])
     def balance(role,peer):
         views=env['node'](role,'list_channels',[{}])['channels']
         match=[v for v in views if v.get('pubkey')==ids[peer]]
@@ -131,6 +118,8 @@ def accept(env):
                         finally:
                             other_session.close()
                         recall += ['no ticket exposure to another payer or new session on same lane']
+                    if lane=='buyer_b':
+                        continue
                     lookup(desk,code);desk.locator('#confirm-handoff').click()
                     expect(desk.locator('#cashier-order')).to_contain_text('Hand over this order once.')
                     lookup(desk,code)
@@ -145,14 +134,46 @@ def accept(env):
                 with db.lock:
                     rows=db.db.execute("SELECT b.slot,o.state,o.served_at,o.receipt FROM booth_orders o JOIN booth_payer_bindings b ON o.owner=b.owner WHERE o.state='settled' ORDER BY b.slot").fetchall()
                     assert [r['slot'] for r in rows]==['buyer_a','buyer_b']
-                    assert all(r['state']=='settled' and r['served_at'] and r['receipt'] for r in rows)
+                    assert all(r['state']=='settled' and r['receipt'] for r in rows)
+                    assert [bool(r['served_at']) for r in rows]==[True,False]
                 balances={r:balance(r,'router') for r in before}
                 assert [before[r]-balances[r] for r in ('buyer','buyer_b')]==[10010000,10010000]
                 assert balances['vendor']-before['vendor']==20000000
                 for x,y in [('buyer','router'),('buyer_b','router'),('router','vendor')]:
                     snap=env['nodesnap']();u,v=env['get_hop'](snap,x,y,ids),env['get_hop'](snap,y,x,ids)
                     env['mirror'](u,v);assert env['clear']([u,v])
+            env['terminate_role']('buyer')
+            assert env['no_socket']('127.0.0.1',localport('buyer'))
             with serve() as db:
+                assert isinstance(db,CashierRecovery)
+                for lane in ('buyer_a','buyer_b'):
+                    assert env['no_socket']('127.0.0.1',ports[lane])
+                cold_desk_context=browser.new_context()
+                desk=cold_desk_context.new_page()
+                desk.on("pageerror",lambda e:errors.append(str(e)))
+                desk.goto(roots['cashier']+'/cashier',timeout=12000)
+                desk.locator('#setup-code').fill(key)
+                desk.get_by_role('button',name='Unlock cashier').click()
+                expect(desk.locator('#pickup-input')).to_be_visible()
+                lookup(desk,newer)
+                expect(desk.locator('#cashier-order')).to_contain_text('Do not hand over')
+                assert desk.locator('#confirm-handoff').count()==0
+                lookup(desk,codes[1])
+                expect(desk.locator('#cashier-order')).to_contain_text('This saved payment is verified')
+                desk.locator('#confirm-handoff').click()
+                expect(desk.locator('#cashier-order')).to_contain_text('Hand over this order once.')
+                lookup(desk,codes[1])
+                expect(desk.locator('#cashier-order')).to_contain_text('Do not hand over again.')
+                assert desk.locator('#confirm-handoff').count()==0
+                assert balance('buyer_b','router')==balances['buyer_b']
+                assert balance('vendor','router')==balances['vendor']
+                env['note']('cold_cashier_pickup_verified',payer_a_stopped=True,one_b_pickup=True,
+                            repeat_refused=True,unpaid_refused=True,only_cashier_listener=True,
+                            buyer_b_vendor_balances_unchanged=True)
+                cold_desk_context.close()
+            assert env['start_role']('buyer')['pubkey']==ids['buyer']
+            with serve() as db:
+                assert not isinstance(db,CashierRecovery)
                 A.reload(timeout=12000)
                 expect(A.locator('#pickup-code')).to_have_text(newer,timeout=12000)
                 expect(A.locator('#active-pickup')).to_be_hidden(timeout=10000)
@@ -160,7 +181,13 @@ def accept(env):
                 expect(B.locator('#pickup-code')).to_have_text(codes[1],timeout=12000)
                 expect(B.locator('#buyer-order')).to_contain_text('cashier recorded this handoff',ignore_case=True)
                 recall += ['server restart preserves new order and does not resurrect served ticket']
-                desk.reload(timeout=12000)
+                restored_desk_context=browser.new_context()
+                desk=restored_desk_context.new_page()
+                desk.on("pageerror",lambda e:errors.append(str(e)))
+                desk.goto(roots['cashier']+'/cashier',timeout=12000)
+                desk.locator('#setup-code').fill(key)
+                desk.get_by_role('button',name='Unlock cashier').click()
+                expect(desk.locator('#pickup-input')).to_be_visible()
                 for code in codes:
                     lookup(desk,code)
                     expect(desk.locator('#cashier-order')).to_contain_text('Do not hand over again.')
@@ -183,4 +210,4 @@ def accept(env):
             assert not errors,errors
         finally:
             browser.close()
-    return {'isolated_tls':True,'independent_buyer_browser_profiles':2,'shared_cashier':1,'shared_ledger':1,'total_merchant_shannons':20000000,'single_pickup_each':True,'profile_lane_refusals':True,'restart_reconciled_existing_history':True,'relay_loss_pre_dispatch_no_debit_or_pickup':True,'physical_phones':False,'earlier_pickup_recall_checks':recall}
+    return {'isolated_tls':True,'independent_buyer_browser_profiles':2,'shared_cashier':1,'shared_ledger':1,'total_merchant_shannons':20000000,'single_pickup_each':True,'profile_lane_refusals':True,'restart_reconciled_existing_history':True,'relay_loss_pre_dispatch_no_debit_or_pickup':True,'cold_payer_offline_verified_pickup_once':True,'physical_phones':False,'earlier_pickup_recall_checks':recall}

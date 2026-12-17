@@ -53,7 +53,7 @@ class QueueIntegrity(unittest.TestCase):
                 self.assertEqual(row["receipt"],self.paid["receipt"])
                 self.assertTrue(row["pickup_clock_check"])
             self.assertFalse(cashier["can_serve"])
-            self.assertEqual(self.store.active_pickup_tickets(checkout.BUYER_A),[])
+            self.assertEqual(self.store.active_pickup_tickets(checkout.BUYER_A),[{"id":oid,"item":buyer["item"],"pickup_clock_check":True}])
             self.assertEqual(self.store.handoff(oid,code)["result"],"not_released")
             self.assertIsNone(self.store.get(oid)["served_at"])
         self.assertTrue(self.store.cashier_lookup(code)["can_serve"])

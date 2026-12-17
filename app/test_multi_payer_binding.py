@@ -159,3 +159,82 @@ class PayerBindingTests(unittest.TestCase):
         for authority in ("market-mode-lab.invalid:8443","127.0.0.1:8444"):
             with self.assertRaises(ValueError):
                 ingress(self.s,"buyer_a",8443,key,authority)
+
+
+class PickupOnlyTests(unittest.TestCase):
+    def test_cold_paid_release_is_single_use_and_checkout_stays_paused(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import errno
+        import test_checkout_unit as checkout
+        from multi_payer import CashierRecovery
+        paid=checkout.Checkout()
+        paid.setUp()
+        self.addCleanup(paid.doCleanups)
+        original=paid.order()
+        paid.store.pay(checkout.BUYER_A,original["id"],paid.quote_key(original))
+        row=dict(paid.store.get(original["id"]))
+        row["owner"]=SB
+        pins=json.loads(row["keys"])
+        profiles={"buyer_a":Payer(21714,"03"+"a"*64),"buyer_b":Payer(21715,pins["buyer"])}
+        status={"a":"live","b":"live","vendor":"live"}
+        calls=[]
+        def probe(role):
+            port=market.BUYER_PORT.get()
+            calls.append((role,port))
+            if role=="buyer":
+                node="a" if port==21714 else "b"
+                if status[node]=="wrong":
+                    return {"pubkey":"03"+"e"*64}
+                if status[node]=="fault":
+                    raise market.RpcError("Invalid RPC response") from ValueError("fixture")
+                if status[node]=="offline":
+                    raise market.RpcError("RPC transport unreachable") from OSError(errno.ECONNREFUSED,"offline")
+                return {"pubkey":profiles["buyer_a" if node=="a" else "buyer_b"].pubkey}
+            return {"pubkey":("03"+"e"*64 if status.get(role)=="wrong" else pins[role])}
+        path=paid.dbpath.with_name("fresh-shared.db")
+        with patch.object(market,"role_info",side_effect=probe):
+            shared=SharedPayerStore(path,profiles)
+            shared.bind_new(SA,"buyer_a")
+            shared.bind_new(SB,"buyer_b")
+            with shared.db:
+                def write(x):
+                    columns=",".join(x)
+                    values=",".join("?" for _ in x)
+                    shared.db.execute(f"INSERT INTO booth_orders ({columns}) VALUES ({values})",tuple(x.values()))
+                write(row)
+                other=dict(row,id="00000000-0000-4000-8000-000000000001",pickup="Z9Y8X7",
+                           token="00000000-0000-4000-8000-000000000001",state="verifying",receipt=None,
+                           payment_hash="0x"+"8"*64)
+                write(other)
+            shared.db.close()
+            def recovery():
+                return CashierRecovery(path,profiles,router_key=pins["router"],vendor_key=pins["vendor"])
+            status["a"]="offline"
+            with self.assertRaises(market.RpcError):
+                SharedPayerStore(path,profiles)
+            for lane,kind in (("b","wrong"),("b","fault"),("b","offline"),("vendor","wrong")):
+                status[lane]=kind
+                with self.assertRaises((market.CheckoutError,market.RpcError)):
+                    recovery()
+                status[lane]="live"
+            first,second=recovery(),recovery()
+            for view in (first,second):
+                self.addCleanup(view.db.close)
+            calls.clear()
+            self.assertTrue(first.cashier_lookup(row["pickup"])["can_serve"])
+            self.assertTrue(first.cashier_lookup(row["pickup"])["checkout_paused"])
+            self.assertFalse(first.cashier_lookup(other["pickup"])["can_serve"])
+            self.assertEqual(first.handoff(other["id"],other["pickup"])["result"],"not_released")
+            for action in (first.make,first.quote,first.pay):
+                with self.assertRaises(market.CheckoutError): action(SB,row["id"])
+            with self.assertRaises(ValueError):
+                ingress(first,"buyer_b",21780,"k"*24,"127.0.0.1:21780")
+            with ThreadPoolExecutor(2) as pool:
+                attempts=pool.map(lambda v:v.handoff(row["id"],row["pickup"])["result"],(first,second))
+                self.assertEqual(sorted(attempts),["already_served","granted"])
+            self.assertEqual(calls,[])
+            self.assertEqual(paid.rail.sent,1)
+            status["a"]="live"
+            restored=SharedPayerStore(path,profiles)
+            self.addCleanup(restored.db.close)
+            self.assertEqual(restored.handoff(row["id"],row["pickup"])["result"],"already_served")
