@@ -260,7 +260,7 @@ class Store:
                 item={"id":row["id"],"item":PRODUCTS[row["sku"]]["name"]}
                 if self.pickup_time_valid(row,receipt,observed):
                     tickets.append({**item,"pickup_code":row["pickup"]})
-                elif self.pickup_time_valid(row,receipt,receipt["settled_at"]):
+                elif self.pickup_time_valid(row,receipt,receipt.get("settled_at")):
                     # Payment chronology is internally valid. The current clock is
                     # behind it. Keep this buyer's paid history visible, not ready.
                     tickets.append({**item,"pickup_clock_check":True})

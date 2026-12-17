@@ -50,6 +50,26 @@ class BuyerRecallTest(unittest.TestCase):
         self.assertEqual(self.s.active_pickup_tickets(checkout.BUYER_A),[])
         self.assertEqual(self.rail.sent,1)
 
+    def test_legacy_receipt_without_time_does_not_hide_a_newer_valid_pickup(self):
+        owner=checkout.BUYER_A
+        older=self.fixture.order(owner)
+        paid=self.s.pay(owner,older["id"],self.fixture.quote_key(older))
+        legacy=dict(paid["receipt"])
+        legacy.pop("settled_at")
+        self.rail.channel_reads=checkout.views()
+        newer=self.s.make(owner,"cold-brew","00000000-0000-4000-8000-abcdef123452")
+        valid=self.s.pay(owner,newer["id"],self.fixture.quote_key(newer))
+        with self.s.db:
+            self.s.db.execute("UPDATE booth_orders SET receipt=? WHERE id=?",(json.dumps(legacy),older["id"]))
+        self.assertEqual(self.s.current(owner)["id"],newer["id"])
+        self.assertEqual(self.s.active_pickup_tickets(owner),
+                         [{"id":newer["id"],"item":valid["item"],"pickup_code":valid["pickup_code"]}])
+        self.assertFalse(self.s.cashier_lookup(older["pickup_code"])["can_serve"])
+        self.assertEqual(self.s.handoff(older["id"],older["pickup_code"])["result"],"not_released")
+        self.assertEqual(self.s.handoff(newer["id"],newer["pickup_code"])["result"],"granted")
+        self.assertEqual(self.s.handoff(newer["id"],newer["pickup_code"])["result"],"already_served")
+        self.assertEqual(self.rail.sent,2)
+
     def test_inconsistent_receipt_not_offered_as_a_pickup(self):
         a=self.fixture.order(checkout.BUYER_A)
         paid=self.s.pay(checkout.BUYER_A,a["id"],self.fixture.quote_key(a,checkout.BUYER_A))
