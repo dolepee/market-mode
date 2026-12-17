@@ -54,6 +54,17 @@
     <div id="buyer-order" aria-live="polite"><p class="muted">Loading checkout…</p></div>
   </aside>
 </section>
+<p id="pickup-presentation-message" class="muted" role="status"></p>
+<dialog id="pickup-presentation" class="card" aria-labelledby="presented-title" aria-describedby="presented-instructions">
+  <div class="eyebrow">Paid pickup · Booth 04</div>
+  <h2 id="presented-title">Show this at the booth</h2>
+  <div class="pickup-buyer pickup-ready">
+    <strong id="presented-code"></strong>
+    <span id="presented-item"></span>
+  </div>
+  <p id="presented-instructions">Show this screen only to your cashier. It is not a payment or a handoff confirmation.</p>
+  <button id="close-pickup-presentation" class="cta alt" type="button" autofocus>Back to checkout</button>
+</dialog>
 </main>
 <footer><div><span class="mark small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Market Mode</strong></div><p id="footnote">Private prototype. No real funds.</p><p>Fiber Network / Local CKB</p></footer>
 </div>

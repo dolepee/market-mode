@@ -12,24 +12,42 @@ const quoteLabels={
   available:'Quote available, not guaranteed',stale:'Quote expired',unavailable:'Quote unavailable',
   insufficient_capacity:'Not enough route capacity',no_route:'No matching route quote',
 };
-let expiry=null, quoteClock=null;
-function loadOrder(row){
+let quoteTick=null, quoteClock=null;
+function loadOrder(row,requestMs=0){
+  const prior=quoteClock;
   current=row;
-  clearTimeout(expiry);
+  clearTimeout(quoteTick);
+  quoteTick=null;
   quoteClock=null;
   const q=row?.quote;
-  if(row?.can_pay && q?.status==='available' &&
-     Number.isFinite(q.valid_until_ms) && Number.isFinite(q.observed_at_ms)){
-    const left=q.valid_until_ms-q.observed_at_ms;
-    if(left>0){
-      quoteClock={id:q.id, until:performance.now()+left};
-      expiry=setTimeout(render,left+1);
-    }
+  const same=prior?.order===row?.id&&prior?.id===q?.id;
+  if(row?.can_pay&&q?.status==='available'&&Number.isFinite(q.valid_until_ms)&&Number.isFinite(q.observed_at_ms)){
+    const left=Math.max(0,q.valid_until_ms-q.observed_at_ms-requestMs);
+    // The server still authorizes a send. Subtract response travel time and never extend this same quote locally.
+    const until=performance.now()+left, wallUntil=Date.now()+left;
+    quoteClock={order:row.id,id:q.id,until:same?Math.min(prior.until,until):until,
+      wallUntil:same?Math.min(prior.wallUntil,wallUntil):wallUntil};
+    if(activeQuote(row))quoteTick=setTimeout(tickQuote,0);
+  }else if(same&&q){
+    // A stale observation must not later revive the same quote.
+    quoteClock={...prior,until:performance.now(),wallUntil:Date.now()};
   }
 }
-function activeQuote(row){
-  return row?.can_pay && row.quote?.status==='available' &&
-    quoteClock?.id===row.quote.id && performance.now()<quoteClock.until;
+function quoteRemaining(row){
+  if(!row?.can_pay||row.quote?.status!=='available'||quoteClock?.order!==row.id||quoteClock?.id!==row.quote.id)return 0;
+  return Math.max(0,Math.min(quoteClock.until-performance.now(),quoteClock.wallUntil-Date.now()));
+}
+function activeQuote(row){return quoteRemaining(row)>0}
+function tickQuote(){
+  const left=quoteRemaining(current);
+  if(!left){quoteTick=null;render();return}
+  paintQuoteTime(current);
+  quoteTick=setTimeout(tickQuote,(left%1000||1000)+1);
+}
+function paintQuoteTime(row){
+  const timer=$('quote-time-left');
+  const left=quoteRemaining(row);
+  if(timer&&left)timer.textContent=Math.ceil(left/1000)+'s remaining';
 }
 function quoteMarkup(row){
   if(!row?.can_check_quote)return '';
@@ -37,9 +55,10 @@ function quoteMarkup(row){
   if(!q)return '<div class="notice route-quote"><strong>Check this booth’s route</strong><p>Check the price and fee ceiling for this specific order before paying.</p></div>';
   const state=q.status==='available'&&!activeQuote(row)?'stale':q.status;
   const time=Number.isFinite(q.checked_at_ms)?new Date(q.checked_at_ms).toISOString().slice(11,19)+' UTC':'Not available';
-  const message=state==='stale'?'Check this order again before paying.':q.message;
+  const message=state==='stale'?'Get a fresh quote for this same order. Checking does not send a payment.':q.message;
   return '<div class="notice route-quote '+(state==='available'?'route-quote-open':'live-warn')+'" id="route-quote-result">'+
     '<strong>'+escape(quoteLabels[state]||'Quote unavailable')+'</strong>'+
+    (state==='available'?'<p id="quote-time-left" role="timer" aria-live="off"></p>':'')+
     '<p>'+escape(q.booth)+'</p>'+
     '<dl><div><dt>Order amount</dt><dd>'+ckb(q.price_shannons)+'</dd></div>'+
     '<div><dt>Fee ceiling</dt><dd>'+ckb(q.fee_ceiling_shannons)+'</dd></div>'+
@@ -50,7 +69,44 @@ function quoteMarkup(row){
 const tokenKey='market-one-booth-prepare';
 const ignoredKey='market-one-booth-dismissed';
 let menu={}, selected='cold-brew', current=null, status=null, starting=true, work=false, reading=null, ambiguous=false, message='';
-let activePickupTickets=[];
+let activePickupTickets=[], pickupReadFailed=false, presentedOrder=null;
+const pickupDialog=$('pickup-presentation');
+const canPresentTickets=typeof pickupDialog.showModal==='function';
+const readablePickup=code=>typeof code==='string'&&/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code);
+function currentPickup(row){
+  return !ambiguous&&row?.state==='paid'&&!!row.receipt&&!row.pickup_clock_check&&!row.served_at&&readablePickup(row.pickup_code);
+}
+function presentableTicket(id){
+  if(pickupReadFailed)return null;
+  if(current?.id===id)return currentPickup(current)?current:null;
+  return activePickupTickets.find(t=>t.id===id&&!t.pickup_clock_check&&readablePickup(t.pickup_code))??null;
+}
+function clearPresentation(){
+  presentedOrder=null;
+  $('presented-code').textContent='';
+  $('presented-item').textContent='';
+}
+function closePresentation(notice=''){
+  clearPresentation();
+  if(pickupDialog.open)pickupDialog.close();
+  if(notice)$('pickup-presentation-message').textContent=notice;
+}
+function syncPresentation(){
+  if(!pickupDialog.open)return;
+  const ticket=presentableTicket(presentedOrder);
+  if(!ticket){closePresentation('Pickup is no longer verified here. Check the original order with the booth before collecting.');return}
+  $('presented-code').textContent=ticket.pickup_code;
+  $('presented-item').textContent=ticket.item;
+}
+function showPresentation(id){
+  if(!canPresentTickets||!presentableTicket(id))return;
+  $('pickup-presentation-message').textContent='';
+  presentedOrder=id;
+  pickupDialog.showModal();
+  syncPresentation();
+}
+pickupDialog.addEventListener('close',()=>{if(!pickupDialog.open)clearPresentation()});
+$('close-pickup-presentation').onclick=()=>closePresentation();
 
 async function api(path,payload,signal) {
   const response=await fetch(path,payload===undefined?{cache:'no-store',signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -90,7 +146,7 @@ function renderOrder() {
   const cap=row?.max_fee_shannons??status?.max_fee_shannons??100000;
   const receipt=row?.receipt;
   const isUncertain=ambiguous||row?.state==='uncertain';
-  const verifiedPickup=!isUncertain && row?.state==='paid' && !!receipt && !row.pickup_clock_check && !row.served_at;
+  const verifiedPickup=currentPickup(row);
   const receiptMissing=row?.state==='paid'&&!receipt&&!row.served_at;
   const statusText=row?.served_at?'Served':row?.pickup_clock_check?'Paid · pickup paused':isUncertain?'Checking payment':receiptMissing?'Receipt not verified':stateName[row?.state];
   const phase=row?'<p class="phase-line"><span class="chip '+(row.served_at?'ok':(isUncertain||receiptMissing||row.pickup_clock_check)?'wait':stateClass[row.state])+'"><i></i>'+statusText+'</span></p>':'';
@@ -111,7 +167,8 @@ function renderOrder() {
     buttons=button('new-order','Start another order',true,work);
   }else if(verifiedPickup){
     copy='<div class="ticket-rule">Show this code at Booth 04. Wait for the cashier to confirm the handoff on their screen.</div>';
-    buttons=button('check','Check pickup status',true,reading)+button('new-order','Start another order',true,work);
+    buttons=(canPresentTickets&&!pickupReadFailed?button('show-current-pickup','Show pickup ticket'): '')+
+      button('check','Check pickup status',true,reading)+button('new-order','Start another order',true,work);
   }else if(row.state==='paid'){
     copy=row.pickup_clock_check?'<div class="ticket-rule no">Payment was verified. Pickup is paused until the booth clock agrees with the receipt. Do not pay again.</div>':'<div class="ticket-rule no">Pickup is not ready. Check the original order for its verified receipt.</div>';
     buttons=button('check','Check original payment',true,work||reading);
@@ -122,7 +179,7 @@ function renderOrder() {
     const allowed=activeQuote(row);
     copy=quoteMarkup(row);
     buttons=(allowed?button('pay','Pay with dev CKB',false,work):'')+
-      button('quote',row.quote?'Check route again':'Check route quote',allowed,work)+
+      button('quote',row.quote?(allowed?'Check route again':'Get fresh quote'):'Check route quote',allowed,work)+
       button('new-order','Choose another drink',true,work);
   }else{
     copy='<div class="ticket-rule no">This app did not send a payment for this order.</div>';
@@ -145,8 +202,10 @@ function renderOrder() {
     const open=el.querySelector('details[open]'), focused=el.contains(document.activeElement)?document.activeElement.id:null;
     el.innerHTML=markup;el.dataset.markup=markup;
     if(open)el.querySelector('details')?.setAttribute('open','');
-    if(focused)$(focused)?.focus({preventScroll:true});
+    if(focused)($(focused)||(focused==='pay'?$('quote'):null))?.focus({preventScroll:true});
   }
+  paintQuoteTime(row);
+  if($('show-current-pickup'))$('show-current-pickup').onclick=()=>showPresentation(row.id);
   if($('prepare'))$('prepare').onclick=prepare;
   if($('pay'))$('pay').onclick=pay;
   if($('quote'))$('quote').onclick=quoteRoute;
@@ -161,13 +220,18 @@ function renderOrder() {
 function renderEarlierPickups(){
   const section=$('active-pickup'), list=$('active-pickup-list');
   const tickets=activePickupTickets.filter(t=>t.id!==current?.id);
-  const markup=tickets.map(t=>'<li><span>'+escape(t.item)+'</span><strong>'+
-    (t.pickup_clock_check===true?'Paid · pickup paused. Do not pay again.':escape(t.pickup_code))+
-    '</strong></li>').join('');
+  const markup=tickets.map((t,index)=>{
+    const ready=!t.pickup_clock_check&&readablePickup(t.pickup_code);
+    return '<li><span>'+escape(t.item)+'</span><strong>'+
+      (ready?escape(t.pickup_code):'Paid · pickup paused. Do not pay again.')+'</strong>'+
+      (ready&&canPresentTickets&&!pickupReadFailed?'<button class="cta alt" type="button" data-ticket-index="'+index+'" aria-label="Show pickup ticket for '+escape(t.item)+'">Show ticket</button>':'')+
+      '</li>';
+  }).join('');
   if(list.dataset.markup!==markup){list.dataset.markup=markup;list.innerHTML=markup}
+  list.querySelectorAll('[data-ticket-index]').forEach(b=>b.onclick=()=>showPresentation(tickets[Number(b.dataset.ticketIndex)].id));
   section.hidden=!tickets.length;
 }
-function render(){renderNetwork();renderMenu();renderOrder();renderEarlierPickups()}
+function render(){renderNetwork();renderMenu();renderOrder();renderEarlierPickups();syncPresentation()}
 
 function supersedeRead(){
   const previous=reading;
@@ -179,6 +243,7 @@ async function refresh(manual=false) {
   const request=new AbortController();
   reading=request;
   const saved=current?.id;
+  const started=performance.now();
   const [network,row]=await Promise.allSettled([
     api('/api/status',undefined,request.signal),
     api(saved?'/api/orders/'+saved:'/api/orders/current',undefined,request.signal),
@@ -189,11 +254,12 @@ async function refresh(manual=false) {
     status=network.value;menu=status.products;
   }
   else status=null;
+  pickupReadFailed=row.status!=='fulfilled';
   activePickupTickets=row.status==='fulfilled'&&Array.isArray(row.value.active_pickup_tickets)?row.value.active_pickup_tickets:[];
   if(row.status==='fulfilled'){
     const value=saved?row.value:row.value.order;
     if((saved&&current?.id===saved)||(!saved&&!current&&value?.id!==get(ignoredKey))){
-      loadOrder(value);
+      loadOrder(value,performance.now()-started);
       if(value)selected=value.sku;
       ambiguous=false;
     }
@@ -225,7 +291,8 @@ async function quoteRoute(){
   const id=current.id;
   supersedeRead();
   work=true;message='Checking this order’s route…';render();
-  try{loadOrder(await api('/api/orders/'+id+'/quote',{}));message=''}
+  const started=performance.now();
+  try{const row=await api('/api/orders/'+id+'/quote',{});loadOrder(row,performance.now()-started);message=''}
   catch(error){message=error.message||'The quote could not be checked.'}
   finally{work=false;render()}
 }
@@ -235,7 +302,7 @@ async function pay() {
   const quote_id=current.quote.id;
   supersedeRead();
   work=true;ambiguous=true;message='';render();
-  try{loadOrder(await api('/api/orders/'+id+'/pay',{quote_id}));ambiguous=false}
+  try{loadOrder(await api('/api/orders/'+id+'/pay',{quote_id}));pickupReadFailed=false;ambiguous=false}
   catch(error){message=error.message||'The response was interrupted. Check the original order.'}
   finally{work=false;render();if(ambiguous)refresh()}
 }
@@ -247,4 +314,7 @@ $('network-toggle').onclick=()=>{
 render();
 refresh();
 setInterval(()=>{if(document.visibilityState!=='hidden')refresh()},2200);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh()});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'){render();refresh()}
+  else if(pickupDialog.open)closePresentation();
+});

@@ -31,3 +31,11 @@ html{background:var(--base);color:var(--ink);font:16px var(--sans);scroll-behavi
 #active-pickup-list li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.3rem .8rem;max-width:32rem;border:1px solid #b7d6c0;background:#fcfffd;border-radius:.55rem;padding:.48rem .68rem}
 #active-pickup-list span{overflow-wrap:anywhere}
 #active-pickup-list strong{color:#174b2b;font:800 1.12rem var(--mono);letter-spacing:.07em}
+
+/* Buyer-only same-session presentation. */
+#pickup-presentation{width:min(calc(100% - 2rem),29rem);max-width:none;border:1px solid #d5c6e9;color:#281f46}
+#pickup-presentation::backdrop{background:#211b39b3}
+#pickup-presentation h2{margin:.45rem 0;font-size:clamp(1.5rem,6vw,2rem);line-height:1.12}
+#presented-code{font-size:clamp(1.95rem,9vw,3.15rem);overflow-wrap:anywhere}
+#pickup-presentation .cta{width:100%}
+#pickup-presentation-message:empty{margin:0}
