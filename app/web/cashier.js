@@ -97,9 +97,10 @@ function draw(){
   renderTillEvidence(selected);
   const decision=$('counter-decision');
   const receiptMissing=selected?.state==='paid'&&!selected.receipt&&!selected.served_at;
-  if(selected&&!selected.served_at&&(selected.state!=='paid'||receiptMissing)){
+  const clockHold=selected?.pickup_clock_check===true&&!selected.served_at;
+  if(selected&&!selected.served_at&&(selected.state!=='paid'||receiptMissing||clockHold)){
     const states={confirmed_unpaid:'Confirmed unpaid. No charge was found.',uncertain:'Payment is not verified.',not_sent:'No payment was sent.'};
-    $('counter-decision-detail').textContent=selected.pickup_code+' · '+(receiptMissing?'Receipt not verified.':states[selected.state]||'Payment is not verified.');
+    $('counter-decision-detail').textContent=selected.pickup_code+' · '+(clockHold?'Payment verified. Pickup paused for a booth clock check.':receiptMissing?'Receipt not verified.':states[selected.state]||'Payment is not verified.');
     decision.hidden=false;
   }else{
     decision.hidden=true;
@@ -117,17 +118,18 @@ function draw(){
   const styles={not_sent:'',uncertain:'wait',paid:'ok',confirmed_unpaid:'fail'};
   let copy=row.state==='confirmed_unpaid'?'No charge was found. Do not hand over.':
     row.state==='uncertain'?'This payment is not verified. Do not hand over or ask the customer to pay again.':
+    clockHold?'Payment verified. Do not hand over until the booth clock agrees with the receipt. Do not ask for payment again.':
     receiptMissing?'Receipt not verified. Do not hand over. Check the original order.':
     row.state==='paid'?'Match the pickup code and item. Confirm once when ready to hand it over.':'No payment has been sent by this app. Do not hand over.';
   if(released) copy=grant==='granted'?'Handoff confirmed for this code. Hand over this order once.':'Handoff already recorded. Do not hand over again. If delivery is unclear, ask the booth lead.';
   const received=row.receipt?units(row.receipt.merchant_shannons)+' CKB':row.state==='confirmed_unpaid'?'0 CKB':'Not confirmed';
-  station.innerHTML='<div class="receipt-top"><div><div class="eyebrow">MATCHED PICKUP</div><h3 id="matched-code">'+escape(row.pickup_code)+'</h3></div><span class="chip '+(released?'ok':receiptMissing?'wait':styles[row.state])+'"><i></i>'+escape(released?'Handoff recorded':receiptMissing?'Receipt not verified':names[row.state])+'</span></div>'+
+  station.innerHTML='<div class="receipt-top"><div><div class="eyebrow">MATCHED PICKUP</div><h3 id="matched-code">'+escape(row.pickup_code)+'</h3></div><span class="chip '+(released?'ok':(receiptMissing||clockHold)?'wait':styles[row.state])+'"><i></i>'+escape(released?'Handoff recorded':clockHold?'Paid · pickup paused':receiptMissing?'Receipt not verified':names[row.state])+'</span></div>'+
     '<div class="counter-item"><strong>'+escape(row.item)+'</strong><span>Booth 04</span></div>'+
     '<dl class="counter-balances"><div><dt>Order amount</dt><dd>'+escape(units(row.price_shannons))+' CKB</dd></div><div><dt>Booth received</dt><dd>'+escape(received)+'</dd></div></dl>'+
-    '<div class="ticket-rule '+(row.state==='paid'?'':'no')+'">'+escape(copy)+'</div>'+
+    '<div class="ticket-rule '+(row.state==='paid'&&!clockHold?'':'no')+'">'+escape(copy)+'</div>'+
     (row.reason&&!released?'<p class="order-mini">'+escape(row.reason)+'</p>':'')+
     (canServe?'<button type="button" class="cta" id="confirm-handoff">Confirm handoff</button>':'')+
-    ((row.state==='uncertain'||receiptMissing)&&!pending?'<button type="button" class="cta alt" id="check-original">Check original payment</button>':'')+
+    ((row.state==='uncertain'||receiptMissing||clockHold)&&!pending?'<button type="button" class="cta alt" id="check-original">Check original payment</button>':'')+
     '<details class="trace"><summary>Order details</summary><dl><dt>Order ID</dt><dd>'+escape(row.id)+'</dd><dt>Original invoice</dt><dd>'+escape(row.payment_hash)+'</dd>'+
     (row.served_at?'<dt>Handoff recorded</dt><dd>'+escape(row.served_at)+'</dd>':'')+'</dl></details>';
   if($('confirm-handoff'))$('confirm-handoff').onclick=handoff;

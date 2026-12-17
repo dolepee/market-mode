@@ -4,7 +4,7 @@ from contextvars import ContextVar
 import argparse, hashlib, hmac, http.server, json, os, pathlib, re, secrets, sqlite3, threading, time, urllib.request, uuid
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
-from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, utc_stamp, validated_checkout_receipt
+from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, utc_stamp, validated_checkout_receipt, verified_checkout_time
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -202,18 +202,37 @@ class Store:
         with self.db:
             self.db.execute(f"UPDATE booth_orders SET {fields} WHERE id = ? AND state NOT IN ('settled','failed','not_sent')",(*kwargs.values(),oid))
 
+    @staticmethod
+    def order_time_ready(row, observed, *, dispatched=False):
+        try:
+            created,now=utc_stamp(row["created"]),utc_stamp(observed)
+            return (created <= utc_stamp(row["dispatched_at"]) <= now) if dispatched else created <= now
+        except (KeyError,TypeError,ValueError):
+            return False
+
+    @staticmethod
+    def pickup_time_valid(row, receipt, observed):
+        try:
+            verified_checkout_time(row,receipt,utc_stamp(observed))
+            return True
+        except (KeyError,TypeError,ValueError):
+            return False
+
     def preview(self,row,cashier=False):
         state=row["state"]
         receipt=validated_checkout_receipt(row)
+        time_hold=(receipt is not None and row["served_at"] is None
+                   and not self.pickup_time_valid(row,receipt,utc()))
         visible=("paid" if state=="settled" else "confirmed_unpaid" if state=="failed"
                  else "uncertain" if state in UNCERTAIN else "not_sent")
-        quote=self._shown_quote(row["id"]) if not cashier and state=="ready" else None
+        quote=self._shown_quote(row["id"],row) if not cashier and state=="ready" else None
         return {
             "mode":"native-devnet","id":row["id"],"pickup_code":row["pickup"],"item":PRODUCTS[row["sku"]]["name"],
             "sku":row["sku"],"price_shannons":row["price"],"max_fee_shannons":MAX_FEE,"created_at":row["created"],
             "state":visible,"can_check_quote":not cashier and state=="ready",
             "can_pay":not cashier and state=="ready" and bool(quote and quote["status"]=="available"),
-            "quote":quote,"can_serve":cashier and receipt is not None and row["served_at"] is None,
+            "quote":quote,"can_serve":cashier and receipt is not None and not time_hold and row["served_at"] is None,
+            "pickup_clock_check":time_hold,
             "payment_hash":row["payment_hash"],"payer":row["payer"],"vendor":row["vendor"],"fee_shannons":row["fee"],
             "reason":row["reason"],"checked_at":row["checked"],"served_at":row["served_at"],
             "receipt":receipt,
@@ -231,10 +250,12 @@ class Store:
                 WHERE owner=? AND state='settled' AND receipt IS NOT NULL AND served_at IS NULL
                 ORDER BY rowid""",(owner,)).fetchall()
             tickets=[]
+            observed=utc()
             for row in rows:
                 if not PICKUP.fullmatch(row["pickup"]) or row["sku"] not in PRODUCTS:
                     continue
-                if validated_checkout_receipt(row) is None:
+                receipt=validated_checkout_receipt(row)
+                if receipt is None or not self.pickup_time_valid(row,receipt,observed):
                     continue
                 tickets.append({"id":row["id"],"pickup_code":row["pickup"],"item":PRODUCTS[row["sku"]]["name"]})
             return tickets
@@ -287,13 +308,16 @@ class Store:
                     return self.preview(self.get(oid,owner))
             raise CheckoutError("Could not assign a pickup code. No payment was sent.",503)
 
-    def _shown_quote(self,oid):
+    def _shown_quote(self,oid,row=None):
         raw=self.db.execute("SELECT body FROM booth_quotes WHERE order_id=?",(oid,)).fetchone()
         if raw is None:
             return None
         q=json.loads(raw["body"])
         now=wall_ms()
-        if q["status"]=="available" and not q["checked_at_ms"]<=now<q["valid_until_ms"]:
+        if q["status"]=="available" and not self.order_time_ready(row if row is not None else self.get(oid),utc()):
+            q["status"]="stale"
+            q["message"]="The booth clock needs a check. This order was not sent."
+        elif q["status"]=="available" and not q["checked_at_ms"]<=now<q["valid_until_ms"]:
             q["status"]="stale"
             q["message"]="This quote expired. Check this order again before paying."
         q["observed_at_ms"]=now
@@ -309,13 +333,19 @@ class Store:
         keys=json.loads(row["keys"])
         def outcome(status,message,fee=None,snapshot=None,native_invoice_state=None):
             observed=wall_ms()
+            stamp=utc()
+            if not self.order_time_ready(row,stamp):
+                status,message,fee,snapshot,native_invoice_state=(
+                    "unavailable","The booth clock needs a check. This order was not sent.",None,None,None)
             return ({
                 "id":secrets.token_hex(12),"order_id":row["id"],"payment_hash":row["payment_hash"],
                 "booth":BOOTH_NAME,"price_shannons":row["price"],"fee_ceiling_shannons":MAX_FEE,
                 "fee_estimate_shannons":fee,"status":status,"message":message,"checked_at_ms":observed,
                 "native_invoice_state":native_invoice_state,
-                "checked_at":utc(),"valid_until_ms":observed+QUOTE_TTL_MS if status=="available" else None,
+                "checked_at":stamp,"valid_until_ms":observed+QUOTE_TTL_MS if status=="available" else None,
             },snapshot)
+        if not self.order_time_ready(row,utc()):
+            return outcome("unavailable","The booth clock needs a check. This order was not sent.")
         other=self.db.execute("SELECT 1 FROM booth_orders WHERE state IN ('paying','verifying') LIMIT 1").fetchone()
         if other:
             return outcome("unavailable","A payment on this route is still being checked. Keep the original order.")
@@ -369,7 +399,7 @@ class Store:
         with self.db:
             self.db.execute("""UPDATE booth_orders SET state=?,vendor=?,reason=?,checked=?
                 WHERE id=? AND state='ready' AND dispatched_at IS NULL""",
-                (target,observed,reason,utc(),row["id"]))
+                (target,observed,reason,result["checked_at"],row["id"]))
 
     def _reconcile_shared_pending(self,oid):
         # Normal admission permits at most one in-flight dispatch across the
@@ -415,10 +445,13 @@ class Store:
                 raise CheckoutError("This order was not sent. The quote expired during verification.")
             # Record an unresolved dispatch before calling Fiber; never resend this original on restart.
             with self.db:
+                dispatch_stamp=utc()
+                if not self.order_time_ready(row,dispatch_stamp):
+                    raise CheckoutError("The booth clock needs a check. This order was not sent. Recheck the original order.")
                 reserved=self.db.execute("""UPDATE booth_orders SET state='paying', prior=?, checked=?, dispatched_at=?
                 WHERE id=? AND owner=? AND state='ready' AND NOT EXISTS
                   (SELECT 1 FROM booth_orders WHERE state IN ('paying','verifying'))""",
-                  (json.dumps(snapshot),utc(),utc(),oid,owner)).rowcount
+                  (json.dumps(snapshot),dispatch_stamp,dispatch_stamp,oid,owner)).rowcount
             if not reserved:
                 current=self.get(oid,owner)
                 if current["state"]!="ready":
@@ -450,7 +483,12 @@ class Store:
                 if p.get("payment_hash")!=row["payment_hash"]:
                     raise CheckoutError("The payment hash did not match.",503)
                 payer,vendor=p.get("status"),v.get("status")
-                self.update(oid,payer=payer,vendor=vendor,checked=utc())
+                observed=utc()
+                if not self.order_time_ready(row,observed,dispatched=True):
+                    self.update(oid,state="verifying",payer=payer,vendor=vendor,
+                                reason="Payment evidence found. Wait for the booth clock and check the original order. Do not send another payment.")
+                    return self.get(oid)
+                self.update(oid,payer=payer,vendor=vendor,checked=observed)
                 if payer=="Failed" and vendor!="Paid":
                     if vendor == "Open":
                         try:
@@ -460,7 +498,11 @@ class Store:
                             return self.get(oid)
                     fee=number(p["fee"])
                     if vendor in ("Cancelled","Expired") and prove_unpaid(json.loads(row["prior"]),snapshots(keys),fee):
-                        self.update(oid,state="failed",vendor=vendor,fee=0,reason="The original invoice failed, and no charge was found.",checked=utc())
+                        terminal_stamp=utc()
+                        if self.order_time_ready(row,terminal_stamp,dispatched=True):
+                            self.update(oid,state="failed",vendor=vendor,fee=0,reason="The original invoice failed, and no charge was found.",checked=terminal_stamp)
+                        else:
+                            self.update(oid,state="verifying",reason="The original result needs a booth clock check. Do not send another payment.")
                     else:
                         self.update(oid,state="verifying",vendor=vendor,reason="Waiting for the booth and buyer records to confirm that nothing was charged.",checked=utc())
                 elif payer=="Success" and vendor=="Paid":
@@ -469,7 +511,10 @@ class Store:
                     if checks:
                         stamp=utc()
                         receipt={"order_id":oid,"pickup_code":row["pickup"],"payment_hash":row["payment_hash"],"settled_at":stamp,"asset":"CKB local devnet","merchant_shannons":row["price"],"routing_fee_shannons":fee,"buyer_total_shannons":row["price"]+fee,"vendor_node":keys["vendor"],"payer_rpc":payer,"vendor_rpc":vendor,"mirrored_commitments":checks}
-                        self.update(oid,state="settled",fee=fee,reason=None,receipt=json.dumps(receipt),checked=stamp)
+                        if self.pickup_time_valid(row,receipt,stamp):
+                            self.update(oid,state="settled",fee=fee,reason=None,receipt=json.dumps(receipt),checked=stamp)
+                        else:
+                            self.update(oid,state="verifying",reason="Payment evidence found. Wait for the booth clock and check the original order. Do not send another payment.")
                     else:
                         self.update(oid,state="verifying",reason="Both nodes reported payment. The matching channel records are not yet confirmed.",checked=utc())
             except (RpcError,CheckoutError,KeyError,TypeError,ValueError):
@@ -482,7 +527,7 @@ class Store:
         with self.lock, self.db:
             rows=self.db.execute(
                 '''WITH ranked AS (
-                    SELECT id, sku, created, state, payer, vendor, receipt, payment_hash, pickup, price, fee, keys, prior,
+                    SELECT id, sku, created, state, payer, vendor, receipt, payment_hash, pickup, price, fee, keys, prior, dispatched_at,
                            ROW_NUMBER() OVER (
                              PARTITION BY CASE WHEN state='settled' THEN 1 ELSE 0 END
                              ORDER BY created ASC,id ASC
@@ -493,7 +538,8 @@ class Store:
                     )
                 ) SELECT * FROM ranked WHERE pos<=31 ORDER BY created ASC,id ASC'''
             ).fetchall()
-        observed=utc_stamp(utc())
+        stamp=utc()
+        observed=utc_stamp(stamp)
         lanes={"ready":[],"checking":[]}
         clipped={"ready":False,"checking":False}
         for row in rows:
@@ -506,7 +552,7 @@ class Store:
                     raise ValueError("Order time is ahead of the snapshot.")
                 if lane=="ready":
                     receipt=validated_checkout_receipt(row)
-                    if receipt is None or not created<=utc_stamp(receipt["settled_at"])<=observed:
+                    if receipt is None or not self.pickup_time_valid(row,receipt,stamp):
                         raise ValueError("Receipt or verification timestamp is invalid.")
             except (KeyError,TypeError,ValueError):
                 raise CheckoutError("Queue verification unavailable. Look up the customer’s original code.",503) from None
@@ -539,11 +585,13 @@ class Store:
                 raise CheckoutError("No order matches that pickup code.",404)
             if ordered["served_at"] is not None:
                 return {"result":"already_served","order":self.preview(ordered,cashier=True)}
-            if validated_checkout_receipt(ordered) is None:
+            receipt=validated_checkout_receipt(ordered)
+            stamp=utc()
+            if receipt is None or not self.pickup_time_valid(ordered,receipt,stamp):
                 return {"result":"not_released","order":self.preview(ordered,cashier=True)}
             changed=self.db.execute("""UPDATE booth_orders SET served_at=?
                 WHERE id=? AND pickup=? AND state='settled' AND receipt=? AND served_at IS NULL""",
-                (utc(),oid,code,ordered["receipt"])).rowcount
+                (stamp,oid,code,ordered["receipt"])).rowcount
             assert changed==1
             return {"result":"granted","order":self.preview(self.get(oid),cashier=True)}
 

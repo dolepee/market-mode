@@ -28,6 +28,16 @@ def utc_stamp(value):
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def verified_checkout_time(row, receipt, observed):
+    """Return app verification time only when its persisted chronology agrees."""
+    created = utc_stamp(row["created"])
+    dispatched = utc_stamp(row["dispatched_at"])
+    verified = utc_stamp(receipt["settled_at"])
+    if not created <= dispatched <= verified <= observed:
+        raise ValueError("The saved checkout chronology is inconsistent.")
+    return verified
+
+
 def within(value, start, end):
     return start <= value < end
 
@@ -132,18 +142,16 @@ def summarize(rows, names, start, end, observed):
                 received,fee,total=(receipt[key] for key in (
                     "merchant_shannons","routing_fee_shannons","buyer_total_shannons"))
                 # The checkout worker stamps this after app-side verification, not at Fiber execution.
-                at = utc_stamp(receipt["settled_at"])
-                if not (created <= at <= observed):
-                    raise ValueError("The receipt time is inconsistent.")
+                at = verified_checkout_time(row, receipt, observed)
             except (KeyError, TypeError, ValueError):
-                exception={**label,"reason":"Paid status has no matching verified receipt and dispatch snapshot."}
+                exception={**label,"reason":"Paid status needs review: receipt evidence or dispatch chronology is inconsistent."}
                 if row["served_at"] is not None:
                     try:
                         served=utc_stamp(row["served_at"])
                         if not (created <= served <= observed):
                             raise ValueError("The historical handoff time is inconsistent.")
                         exception["recorded_handoff_at_utc"]=row["served_at"]
-                        exception["reason"]+=" Cashier handoff was recorded at "+row["served_at"]+"; payment is unverified and no new handoff is permitted."
+                        exception["reason"]+=" Cashier handoff was recorded at "+row["served_at"]+"; this sale needs review and no new handoff is permitted."
                     except (TypeError,ValueError):
                         exception["reason"]+=" A cashier handoff exists, but its recorded time needs review. Do not count or grant another handoff."
                 lists["needs_review"].append(exception)

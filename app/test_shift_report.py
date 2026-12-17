@@ -63,7 +63,7 @@ def seed_row(db,n,code,created,*,state="ready",paid_at=None,served_at=None,check
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (oid,"synthetic-owner",f"fixture-{n}",code,"cold-brew",price,"fibd-fixture-no-bearer",
              invoice_hash,json.dumps({"vendor":vendor_id}),created,state,payer,vendor,paid_fee,checked,json.dumps(receipt) if receipt else None,
-             dispatched_at,served_at,json.dumps(prior) if prior else None))
+             dispatched_at if dispatched_at is not None else (created if state=="settled" else None),served_at,json.dumps(prior) if prior else None))
     return oid
 
 
@@ -170,6 +170,17 @@ class Shift(unittest.TestCase):
             self.store=market.Store(self.path);self.addCleanup(self.store.db.close)
             self.assertEqual(a,self.read())
         self.assertEqual(sha_file(self.path),before)
+
+    def test_verification_saved_before_actual_dispatch_is_not_counted(self):
+        with self.store.db:
+            oid=seed_row(self.store.db,99,"Z9Y8X7","2026-12-15T12:00:00Z",
+                         state="settled",paid_at="2026-12-15T12:01:00Z",
+                         dispatched_at="2026-12-15T12:02:00Z")
+        report=self.read()["orders"]
+        self.assertNotIn("Z9Y8X7",[row["pickup_code"] for row in report["paid_in_shift"]])
+        self.assertNotIn("Z9Y8X7",[row["pickup_code"] for row in report["paid_awaiting_handoff_now"]])
+        self.assertTrue(any(row["pickup_code"]=="Z9Y8X7" and "chronology" in row["reason"]
+                            for row in report["needs_review"]))
 
     def test_whole_report_requires_canonical_ordered_utc_bounds(self):
         for a,b in (

@@ -90,10 +90,10 @@ function renderOrder() {
   const cap=row?.max_fee_shannons??status?.max_fee_shannons??100000;
   const receipt=row?.receipt;
   const isUncertain=ambiguous||row?.state==='uncertain';
-  const verifiedPickup=!isUncertain && row?.state==='paid' && !!receipt && !row.served_at;
+  const verifiedPickup=!isUncertain && row?.state==='paid' && !!receipt && !row.pickup_clock_check && !row.served_at;
   const receiptMissing=row?.state==='paid'&&!receipt&&!row.served_at;
-  const statusText=row?.served_at?'Served':isUncertain?'Checking payment':receiptMissing?'Receipt not verified':stateName[row?.state];
-  const phase=row?'<p class="phase-line"><span class="chip '+(row.served_at?'ok':(isUncertain||receiptMissing)?'wait':stateClass[row.state])+'"><i></i>'+statusText+'</span></p>':'';
+  const statusText=row?.served_at?'Served':row?.pickup_clock_check?'Paid · pickup paused':isUncertain?'Checking payment':receiptMissing?'Receipt not verified':stateName[row?.state];
+  const phase=row?'<p class="phase-line"><span class="chip '+(row.served_at?'ok':(isUncertain||receiptMissing||row.pickup_clock_check)?'wait':stateClass[row.state])+'"><i></i>'+statusText+'</span></p>':'';
   let copy='', buttons='';
   if(starting) copy='<p class="muted">Loading your checkout…</p>';
   else if(!row){
@@ -113,7 +113,7 @@ function renderOrder() {
     copy='<div class="ticket-rule">Show this code at Booth 04. Wait for the cashier to confirm the handoff on their screen.</div>';
     buttons=button('check','Check pickup status',true,reading)+button('new-order','Start another order',true,work);
   }else if(row.state==='paid'){
-    copy='<div class="ticket-rule no">Pickup is not ready. Check the original order for its verified receipt.</div>';
+    copy=row.pickup_clock_check?'<div class="ticket-rule no">Payment was verified. Pickup is paused until the booth clock agrees with the receipt. Do not pay again.</div>':'<div class="ticket-rule no">Pickup is not ready. Check the original order for its verified receipt.</div>';
     buttons=button('check','Check original payment',true,work||reading);
   }else if(row.state==='confirmed_unpaid'){
     copy='<div class="ticket-rule no">No charge was found for this invoice. The booth should not hand over the order.</div>';

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 import market as m
@@ -62,6 +63,15 @@ try:
                     assert row["pickup_code"] not in q.text() and row["id"] not in q.text() and row["payment_hash"] not in q.text()
                 pg.reload()
                 expect(ready).to_contain_text("Night Shift Cold Brew");expect(checking).to_contain_text("Iced Oat Latte")
+                pg.locator("#pickup-input").fill(a["pickup_code"])
+                with patch("market.utc",return_value="2000-01-01T00:00:00Z"):
+                    pg.locator("#pickup-form button").click()
+                    expect(pg.locator("#cashier-order")).to_contain_text("Paid · pickup paused")
+                    expect(pg.locator("#cashier-order")).to_contain_text("Do not ask for payment again.")
+                    expect(pg.locator("#confirm-handoff")).to_have_count(0)
+                pg.locator("#check-original").click()
+                expect(pg.locator("#confirm-handoff")).to_be_visible()
+                expect(checking).to_contain_text("Iced Oat Latte")
                 checking.get_by_role("button").click()
                 expect(pg.locator("#pickup-input")).to_be_focused()
                 assert not any(method=="POST" and uri.endswith(("/pay","/handoff")) for method,uri in request_log)
