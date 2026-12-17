@@ -8,12 +8,12 @@ a08dd2ccf48412a20971aa1e9f1a08e6bf594397d97546bb7083015f488ce343  ./app/test_act
 5c92d2ff7d960c0adecd740a669005dad35e17f4e92278de5520594fa6643d18  ./app/test_checkout_unit.py
 828654f44875c6c48be4fe6c41b87de0bc4d0fcd2e1b06f7939fa9c48ec06314  ./app/test_multi_payer_binding.py
 f9f1d9526756da5eb38545b0a0293579c89540dc4d9238cb95930ef6d23d81c8  ./app/test_shift_report.py
-d6604bf0ab3d5c8d10999bf87296de573088b65b06cacca3c7ddeb10812d4865  ./app/web/app.js
+89fabbf7ccd9ca5ae686d60dfc618daf469128679e8dff7d84e9d2252e246d1c  ./app/web/app.js
 1bc3da118c212f3492fc06ad737ae2ddc534f01c58956e5c23f468ac6dcf9bc3  ./app/web/cashier.html
 79244f37ae8b71f4c9489d81243fe750d8394fa31ddace09adbb31b97bb847fa  ./app/web/cashier.js
 c4a4f38de92619299fe2d6bec4b3d0bf826e7b76e8c92a98d3f855cf11917fc1  ./app/web/icon.svg
-b564955217972c35e316a4be6cd09c5ffea55bebc45d4b2ac546388001e7449d  ./app/web/index.html
-4bc4a2ccfc73c1f12949d59c9ad2541de996f7c5e5604ad2d6a61125d7a329c7  ./app/web/market.css
+2bde9748d51c0ff3741bb2f3964df5f97d14f617170f413cc94bd0fd9a2944d1  ./app/web/index.html
+7bfe16dd8622c49022e835493175b86e4d31909ba94e3de609b7c87f5ba92bd2  ./app/web/market.css
 03c6d03d86c3c80f3db0696c91b0e75874d81616dd2d90354ba6299e41635af7  ./app/web/shift.html
 7eca5bc2f886e3136e2f237faf3fdae0a518f21267642313dc14d2dfe2793f9d  ./app/web/shift.js
 e00227cf6d86ca95c21ba7793663d234670ffc4bbb52d0c2613606b33989273c  ./qa/cashier-queue-browser.py
