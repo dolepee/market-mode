@@ -4,7 +4,7 @@ from contextvars import ContextVar
 import argparse, hashlib, hmac, http.server, json, os, pathlib, re, secrets, sqlite3, threading, time, urllib.request, uuid
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
-from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, validated_checkout_receipt
+from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, utc_stamp, validated_checkout_receipt
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -476,6 +476,48 @@ class Store:
                 self.update(oid,reason="Waiting for the original payment record. Do not send a replacement.",checked=utc())
             return self.get(oid)
 
+    def cashier_queue(self):
+        # One read transaction across both lanes, never reconciles, pays or grants.
+        # Customer pickup codes remain outside this bulk view.
+        with self.lock, self.db:
+            rows=self.db.execute(
+                '''WITH ranked AS (
+                    SELECT id, sku, created, state, payer, vendor, receipt, payment_hash, pickup, price, fee, keys, prior,
+                           ROW_NUMBER() OVER (
+                             PARTITION BY CASE WHEN state='settled' THEN 1 ELSE 0 END
+                             ORDER BY created ASC,id ASC
+                           ) AS pos
+                    FROM booth_orders
+                    WHERE served_at IS NULL AND (
+                      state IN ('settled','paying','verifying')
+                    )
+                ) SELECT * FROM ranked WHERE pos<=31 ORDER BY created ASC,id ASC'''
+            ).fetchall()
+        observed=utc_stamp(utc())
+        lanes={"ready":[],"checking":[]}
+        clipped={"ready":False,"checking":False}
+        for row in rows:
+            lane="ready" if row["state"]=="settled" else "checking"
+            try:
+                if row["sku"] not in PRODUCTS or not ORDER_ID.fullmatch(row["id"]):
+                    raise ValueError("Order label is invalid.")
+                created=utc_stamp(row["created"])
+                if created>observed:
+                    raise ValueError("Order time is ahead of the snapshot.")
+                if lane=="ready":
+                    receipt=validated_checkout_receipt(row)
+                    if receipt is None or not created<=utc_stamp(receipt["settled_at"])<=observed:
+                        raise ValueError("Receipt or verification timestamp is invalid.")
+            except (KeyError,TypeError,ValueError):
+                raise CheckoutError("Queue verification unavailable. Look up the customer’s original code.",503) from None
+            if len(lanes[lane])==30:
+                clipped[lane]=True
+                continue
+            lanes[lane].append({"item":PRODUCTS[row["sku"]]["name"],
+                                "reference":row["id"].split("-",1)[0].upper(),
+                                "opened_at":row["created"]})
+        return {**lanes,"clipped":clipped}
+
     def cashier_lookup(self,code):
         if not isinstance(code,str) or not PICKUP.fullmatch(code):
             raise CheckoutError("Enter the six-character pickup code.",400)
@@ -589,6 +631,11 @@ def checkout_handler(db,port,cashier_key,*,expected_origin=None,rehearsal_tls=Fa
                 if order and ORDER_ID.fullmatch(order[1]):
                     owner=self.buyer()
                     return self.respond({**db.read(owner,order[1]),"active_pickup_tickets":db.active_pickup_tickets(owner)})
+                if path=="/api/cashier/queue":
+                    self.cashier()
+                    if query.query:
+                        raise CheckoutError("Queue takes no query parameters.",400)
+                    return self.respond(db.cashier_queue())
                 if path=="/api/cashier/status":
                     self.cashier()
                     return self.respond({"ready":True})
