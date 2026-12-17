@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+node_modules/
+.env*
+*.key
+*.pem
+*.p12
+*.log
+*.sqlite*
+*.db*
+*.pcap*
+private-state/
+captures/

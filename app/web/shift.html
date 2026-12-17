@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="theme-color" content="#eeebf8">
+<title>Market Mode | Review shift</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/market.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to shift review</a>
+<div class="frame cashier-frame shift-frame">
+<header class="top">
+  <a href="/cashier" class="brand" aria-label="Back to Market Mode cashier"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Market<span class="tight">Mode</span></span></a>
+  <a class="shift-nav" href="/cashier">Back to pickups</a>
+  <div class="mode"><span></span><strong>Native devnet</strong></div>
+</header>
+<main id="main">
+  <section class="shift-hero" aria-labelledby="heading">
+    <div class="eyebrow">Night Shift Coffee <span>·</span> Booth 04</div>
+    <h1 id="heading">Review shift<span>.</span></h1>
+    <p>See what the booth received, which pickups were recorded, and what still needs attention.</p>
+  </section>
+  <section class="card shift-filter" aria-labelledby="range">
+    <h2 id="range">Choose the UTC window</h2>
+    <p id="shift-auth" role="status">Checking your cashier session…</p>
+    <p id="shift-auth-link" hidden><a href="/cashier">Unlock the cashier counter</a>, then return to Review shift.</p>
+    <form id="shift-form" hidden>
+      <div class="shift-dates">
+        <label for="shift-start">Start · UTC<input id="shift-start" type="datetime-local" step="1" required></label>
+        <label for="shift-end">End · UTC<input id="shift-end" type="datetime-local" step="1" required></label>
+        <button type="submit" class="cta" id="show-shift">Show shift</button>
+      </div>
+      <p class="order-mini">Start is included; end belongs to the next window. The UTC day is a starting suggestion.</p>
+    </form>
+    <p id="shift-message" class="form-message" role="status" aria-live="polite"></p>
+  </section>
+  <section id="shift-output" class="shift-output" aria-label="Shift report" hidden>
+    <section class="card shift-overview">
+      <div class="shift-overview-heading"><h2>Verified payments</h2><span class="workspace-tag">Selected window</span></div>
+      <p id="report-window" class="order-mini"></p>
+      <p id="shift-incomplete" class="shift-alert" role="status" hidden></p>
+      <div class="shift-metrics">
+        <div><span>Booth received</span><strong id="booth-received"></strong></div>
+        <div><span>Buyers paid</span><strong id="buyers-paid"></strong></div>
+        <div><span>Routing fees</span><strong id="routing-fees"></strong></div>
+      </div>
+      <p class="order-mini">Payments are grouped by when this app verified them, not when Fiber executed them. Buyers paid includes routing fees; the booth did not receive those fees.</p>
+      <div class="shift-counts">
+        <div><span>Verified paid orders</span><strong id="paid-count"></strong></div>
+        <div><span>Handoffs recorded</span><strong id="handoff-count"></strong></div>
+        <div><span>Confirmed unpaid</span><strong id="refused-count"></strong></div>
+      </div>
+      <p id="carry-handoffs" class="order-mini"></p>
+      <div id="shift-ledger"></div>
+    </section>
+    <section class="card shift-overview">
+      <div class="shift-overview-heading"><h2>Current follow-up</h2><span class="workspace-tag">Current snapshot</span></div>
+      <p id="report-snapshot" class="order-mini"></p>
+      <div id="shift-followup"></div>
+    </section>
+  </section>
+</main>
+<footer><div><span class="mark small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Market Mode</strong></div><p>Private prototype. No real funds.</p><p>Read-only shift review</p></footer>
+</div>
+<script src="/shift.js" defer></script>
+</body>
+</html>

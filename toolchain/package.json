@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@offckb/cli": "^0.5.1"
+  }
+}

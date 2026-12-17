@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="theme-color" content="#eeebf8">
+<title>Market Mode | Night Shift Coffee</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/market.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to market</a>
+<div class="frame">
+<header class="top">
+  <a href="#" id="brand" class="brand" aria-label="Market Mode checkout"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Market<span class="tight">Mode</span></span></a>
+  <span class="workspace-tag">Buyer checkout</span>
+  <div id="mode-badge" class="mode"><span></span><strong>Connecting</strong></div>
+</header>
+<div class="banner" id="network-banner" aria-live="polite"><span class="pulse" aria-hidden="true"></span><div><strong id="network-title">Checking the local route</strong><span id="network-detail">Nothing has been sent.</span></div><button id="network-toggle" type="button" aria-expanded="false" aria-controls="network-detail-card" class="quiet">Route details <span aria-hidden="true">›</span></button></div>
+<section id="network-detail-card" class="route-detail" aria-labelledby="route-heading" hidden>
+  <div class="route-intro"><div class="eyebrow">Connection check</div><h2 id="route-heading">Local connection check</h2><p>Local Fiber channels must already be funded. Purchases settle in those channels. Opening and closing a channel still need CKB.</p></div>
+  <dl id="route-stages" class="route-grid"></dl>
+</section>
+<main id="main">
+<section id="active-pickup" class="card" aria-labelledby="active-pickup-heading" hidden>
+  <h2 id="active-pickup-heading">Earlier orders ready for pickup</h2>
+  <p class="muted">Show your code at Booth 04. The cashier still confirms each handoff.</p>
+  <ul id="active-pickup-list" aria-live="polite"></ul>
+</section>
+<section id="buyer-view" class="layout">
+  <div>
+    <section class="hero">
+      <div class="ticket-copy">
+        <div class="booth"><span></span> BOOTH 04 <b>·</b> EVENING MARKET</div>
+        <h1>Night Shift<br>Coffee<span>.</span></h1>
+        <p>Pay for your order here.<br>Show your pickup code at Booth 04.</p>
+      </div>
+      <svg class="hero-art" viewBox="0 0 295 320" fill="none" aria-hidden="true">
+        <defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="8" height="8"><path d="M0 8 8 0M-2 2 2-2M6 10 10 6" stroke="#24203e" stroke-opacity=".22" stroke-width="1"/></pattern><pattern id="dots" patternUnits="userSpaceOnUse" width="6" height="6"><circle cx="1" cy="1" r=".65" fill="#24203e" opacity=".25"/></pattern></defs>
+        <path d="M0 47h295M0 107h295M0 167h295M0 227h295M0 287h295M31 0v320M91 0v320M151 0v320M211 0v320M271 0v320" stroke="#534f76" opacity=".32"/>
+        <circle cx="165" cy="153" r="104" fill="#b8a9ff"/><path d="M58 199a104 104 0 0 0 197 15l-197-15Z" fill="url(#hatch)"/><path d="M80 84a104 104 0 0 1 163 7L80 84Z" fill="url(#dots)"/>
+        <path d="M84 260h188M90 270h174M99 280h154" stroke="#8276c0" stroke-dasharray="2 5"/>
+        <g transform="rotate(-12 160 185)"><path d="M111 133h105l-14 112a11 11 0 0 1-11 10h-54a11 11 0 0 1-11-10l-15-112Z" fill="#292546" stroke="#181529" stroke-width="3"/><path d="M117 156h94l-10 87a10 10 0 0 1-10 9h-53a10 10 0 0 1-10-9l-11-87Z" fill="#d39a80"/><path d="M121 188h85l-6 54a10 10 0 0 1-10 9h-52a10 10 0 0 1-10-9l-7-54Z" fill="#8e584f"/><rect x="105" y="125" width="117" height="17" rx="7" fill="#f8f1ef" stroke="#211b37" stroke-width="3"/><path d="m169 126 8-45 29-16" stroke="#2b2345" stroke-width="9" stroke-linecap="round"/><path d="m169 125 8-43 29-16" stroke="#f8f1ef" stroke-width="4" stroke-linecap="round"/><path d="m134 162 13-7 10 10-7 14-13-2-3-15Zm41 4 14-5 9 11-6 11-13-3-4-14Z" fill="#efbb9f" stroke="#302040" stroke-opacity=".5"/><path d="M145 220h37m-28 7h19" stroke="#ffded0" opacity=".7" stroke-width="2"/></g>
+        <path d="M57 113v-17m-8 8h16M259 120v-17m-8 8h16M247 241v-20m-10 10h20" stroke="#ede6ff" stroke-width="2" stroke-linecap="round"/><circle cx="63" cy="244" r="4" fill="#d7c8ff"/>
+      </svg>
+      <div class="hero-code"><span>NO. 04</span><i></i><span>LOCAL PAYMENT</span></div>
+    </section>
+    <section class="menu" aria-labelledby="menu-heading">
+      <div class="section-head"><div><div class="eyebrow">Today’s menu</div><h2 id="menu-heading">Choose your drink</h2></div><span>DEV CKB</span></div>
+      <div id="menu-items"></div>
+    </section>
+  </div>
+  <aside class="checkout card" aria-labelledby="checkout-heading">
+    <div class="eyebrow">Counter ticket <span class="dot-sep">·</span> 04</div>
+    <h2 id="checkout-heading">Your order</h2>
+    <div id="buyer-order" aria-live="polite"><p class="muted">Loading checkout…</p></div>
+  </aside>
+</section>
+</main>
+<footer><div><span class="mark small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Market Mode</strong></div><p id="footnote">Private prototype. No real funds.</p><p>Fiber Network / Local CKB</p></footer>
+</div>
+<script src="/app.js" defer></script>
+</body></html>
+

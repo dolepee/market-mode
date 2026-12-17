@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="theme-color" content="#eeebf8">
+<title>Market Mode | Booth 04 cashier</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/market.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to booth controls</a>
+<div class="frame cashier-frame">
+<header class="top">
+  <a href="/cashier" class="brand" aria-label="Market Mode cashier"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Market<span class="tight">Mode</span></span></a>
+  <a class="shift-nav" href="/cashier/shift">Review shift</a>
+  <div class="mode"><span></span><strong>Native devnet</strong></div>
+</header>
+<aside id="counter-decision" class="counter-decision" role="status" aria-atomic="true" hidden>
+  <strong>Do not hand over</strong>
+  <span id="counter-decision-detail"></span>
+</aside>
+<main id="main" class="counter-layout">
+  <section class="counter-intro" aria-labelledby="title">
+    <div class="eyebrow">Night Shift Coffee <span>·</span> Booth 04</div>
+    <h1 id="title">Pick up<br> the right order<span>.</span></h1>
+    <p>Ask for the customer’s pickup code. Check the item and payment before handing anything over.</p>
+    <ol class="counter-steps">
+      <li><span>01</span><div><strong>Match the code</strong><p>A different code is a different order.</p></div></li>
+      <li><span>02</span><div><strong>Check for Paid</strong><p>Not sent, unpaid, or checking never releases the order.</p></div></li>
+      <li><span>03</span><div><strong>Confirm once</strong><p>Already served means no second handoff.</p></div></li>
+    </ol>
+  </section>
+  <section class="counter-workspace" aria-labelledby="desk-heading">
+    <div class="card counter-search">
+      <div class="eyebrow">BOOTH 04 / ORDER LOOKUP</div>
+      <h2 id="desk-heading">Find a pickup</h2>
+      <p id="auth-wait" class="muted">Checking your cashier session…</p>
+      <form id="cashier-unlock" hidden>
+        <label for="setup-code">Cashier setup code</label>
+        <input id="setup-code" type="password" autocomplete="off" minlength="24" maxlength="128" required>
+        <p class="muted">Use the private setup code supplied by this devnet operator. Don’t enter a wallet key.</p>
+        <button class="cta" type="submit">Unlock cashier</button>
+      </form>
+      <form id="pickup-form" hidden>
+        <label for="pickup-input">Customer pickup code</label>
+        <div class="pickup-input-row">
+          <input id="pickup-input" autocomplete="off" autocapitalize="characters" spellcheck="false" inputmode="text" maxlength="8" placeholder="Six characters" aria-describedby="lookup-hint" required>
+          <button class="cta" type="submit">Find order</button>
+        </div>
+        <p id="lookup-hint" class="muted">Use the code on the customer’s checkout, not a screenshot of a paid receipt.</p>
+      </form>
+      <p id="cashier-message" class="form-message" role="status" aria-live="polite"></p>
+    </div>
+    <div id="cashier-order" class="card counter-ticket" aria-live="polite" aria-atomic="false">
+      <p class="muted">No order selected.</p>
+    </div>
+    <section id="till-evidence" class="card counter-ticket" aria-labelledby="till-evidence-heading" hidden>
+      <div class="eyebrow">LOCAL DEVNET RECORD</div>
+      <h2 id="till-evidence-heading">Verified at this booth</h2>
+      <dl class="counter-balances">
+        <div><dt>Pickup reference</dt><dd id="till-reference"></dd></div>
+        <div><dt>Booth received</dt><dd id="till-received"></dd></div>
+        <div><dt>Handoff record</dt><dd id="till-handoff-state"></dd></div>
+      </dl>
+      <p class="order-mini">Market Mode matched the local payer, the original booth invoice and the committed channel balance changes. This is the booth’s record, not independent proof or confirmation that goods changed hands.</p>
+    </section>
+  </section>
+</main>
+<footer><div><span class="mark small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Market Mode</strong></div><p>Private prototype. No real funds.</p><p>Fiber Network / Local CKB</p></footer>
+</div>
+<script src="/cashier.js" defer></script>
+</body>
+</html>
