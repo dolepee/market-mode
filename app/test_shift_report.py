@@ -42,7 +42,10 @@ def seed_row(db,n,code,created,*,state="ready",paid_at=None,served_at=None,check
         for i,(role,peer,delta) in enumerate(edges):
             fund="first-test-outpoint" if i<2 else "second-test-outpoint"
             before="0x"+f"{i+1:064x}"
-            prior.setdefault(role,{})[peer]={"funding_outpoint":fund,"commitment":before}
+            prior.setdefault(role,{})[peer]={
+                "id":"0x"+str(1 if i<2 else 2)*64, "funding_outpoint":fund, "commitment":before,
+                "local":1000000000,"remote":1000000000,"pending":0,"hold_out":0,"hold_in":0,
+            }
             proof.append({"funding_outpoint":fund,"commitment_before":before,"commitment_after":"0x"+f"{i+9:064x}",
                           "role":role,"peer":peer,"delta_shannons":delta})
         receipt={"order_id":oid,"payment_hash":invoice_hash,"pickup_code":code,"settled_at":paid_at,
@@ -56,6 +59,8 @@ def seed_row(db,n,code,created,*,state="ready",paid_at=None,served_at=None,check
     elif state=="not_sent":
         vendor="Expired"
     elif state in ("paying","verifying"):
+        from test_checkout_unit import views
+        prior=views()
         payer,vendor="Success","Received"
     with db:
         db.execute("""INSERT INTO booth_orders
@@ -181,6 +186,27 @@ class Shift(unittest.TestCase):
         self.assertNotIn("Z9Y8X7",[row["pickup_code"] for row in report["paid_awaiting_handoff_now"]])
         self.assertTrue(any(row["pickup_code"]=="Z9Y8X7" and "chronology" in row["reason"]
                             for row in report["needs_review"]))
+
+    def test_legacy_baseline_loss_is_explicit_and_excluded_from_paid_and_unpaid(self):
+        good=seed_row(self.store.db,51,"G22D34",START,state="settled",paid_at=START,dispatched_at=START)
+        held=seed_row(self.store.db,52,"H22D32",START,state="settled",paid_at=START,dispatched_at=START)
+        unknown=seed_row(self.store.db,53,"J22D33",START,state="verifying",dispatched_at=START)
+        before=json.loads(self.store.get(held)["prior"])
+        # A pre-existing legacy migration retained proof edges but not the mirrored balances.
+        before["router"]["buyer"].pop("remote")
+        with self.store.db:
+            self.store.db.execute("UPDATE booth_orders SET prior=? WHERE id=?",(json.dumps(before),held))
+            self.store.db.execute("UPDATE booth_orders SET prior=NULL WHERE id=?",(unknown,))
+        r=self.read()
+        self.assertTrue(r["incomplete_due_to_records"])
+        self.assertEqual(r["counts"]["needs_review"],2)
+        self.assertEqual(r["counts"]["paid_in_shift"],1)
+        self.assertEqual(r["totals"]["booth_received_shannons"],str(PRICE))
+        self.assertEqual(r["counts"]["confirmed_unpaid_in_shift"],0)
+        self.assertEqual(r["counts"]["unresolved_now"],0)
+        self.assertEqual(self.store.handoff(held,"H22D32")["result"],"not_released")
+        self.assertEqual(self.store.handoff(good,"G22D34")["result"],"granted")
+        self.assertEqual(self.store.handoff(good,"G22D34")["result"],"already_served")
 
     def test_whole_report_requires_canonical_ordered_utc_bounds(self):
         for a,b in (

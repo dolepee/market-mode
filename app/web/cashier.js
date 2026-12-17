@@ -18,6 +18,7 @@ let queueVersion=0;
 function clearQueue(){
   $('queue-ready').replaceChildren();
   $('queue-checking').replaceChildren();
+  $('queue-review').replaceChildren();
 }
 async function refreshQueue(){
   const v=++queueVersion;
@@ -26,13 +27,13 @@ async function refreshQueue(){
   try{
     const data=await api('/api/cashier/queue');
     if(v!==queueVersion)return;
-    for(const lane of ['ready','checking']){
+    for(const lane of ['ready','checking','review']){
       const target=$('queue-'+lane);
       for(const row of data[lane]){
         const item=document.createElement('li');
-        const opened=new Date(row.opened_at);
+        const opened=new Date(row.opened_at??NaN);
         const when=Number.isNaN(opened.getTime())?'time unavailable':opened.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',timeZone:'UTC'})+' UTC';
-        item.textContent=row.item+' · Order '+row.reference+' · '+when;
+        item.textContent=row.item+(row.reference?' · Order '+row.reference:'')+' · '+when;
         target.appendChild(item);
       }
       if(data[lane].length){
@@ -44,7 +45,8 @@ async function refreshQueue(){
         const empty=document.createElement('li');empty.textContent='None';target.appendChild(empty);
       }
     }
-    $('queue-message').textContent=data.clipped.ready||data.clipped.checking?'Showing the oldest 30 per group.':'';
+    $('queue-message').textContent=data.scan_limited?'Queue scan limited; later orders may not be shown.':
+      Object.values(data.clipped).some(Boolean)?'Showing the oldest 30 per group.':'';
   }catch(e){
     if(v!==queueVersion)return;
     clearQueue();
@@ -100,7 +102,7 @@ function draw(){
   const clockHold=selected?.pickup_clock_check===true&&!selected.served_at;
   if(selected&&!selected.served_at&&(selected.state!=='paid'||receiptMissing||clockHold)){
     const states={confirmed_unpaid:'Confirmed unpaid. No charge was found.',uncertain:'Payment is not verified.',not_sent:'No payment was sent.'};
-    $('counter-decision-detail').textContent=selected.pickup_code+' · '+(clockHold?'Payment verified. Pickup paused for a booth clock check.':receiptMissing?'Receipt not verified.':states[selected.state]||'Payment is not verified.');
+    $('counter-decision-detail').textContent=selected.pickup_code+' · '+(clockHold?'Payment verified. Pickup paused for a booth clock check.':selected.needs_review?'Needs review. The original pre-payment record is missing or invalid.':receiptMissing?'Receipt not verified.':states[selected.state]||'Payment is not verified.');
     decision.hidden=false;
   }else{
     decision.hidden=true;
@@ -126,7 +128,7 @@ function draw(){
     'New checkout is paused. Do not hand over or ask the buyer to pay again.');
   if(released) copy=grant==='granted'?'Handoff confirmed for this code. Hand over this order once.':'Handoff already recorded. Do not hand over again. If delivery is unclear, ask the booth lead.';
   const received=row.receipt?units(row.receipt.merchant_shannons)+' CKB':row.state==='confirmed_unpaid'?'0 CKB':'Not confirmed';
-  station.innerHTML='<div class="receipt-top"><div><div class="eyebrow">MATCHED PICKUP</div><h3 id="matched-code">'+escape(row.pickup_code)+'</h3></div><span class="chip '+(released?'ok':(receiptMissing||clockHold)?'wait':styles[row.state])+'"><i></i>'+escape(released?'Handoff recorded':clockHold?'Paid · pickup paused':receiptMissing?'Receipt not verified':names[row.state])+'</span></div>'+
+  station.innerHTML='<div class="receipt-top"><div><div class="eyebrow">MATCHED PICKUP</div><h3 id="matched-code">'+escape(row.pickup_code)+'</h3></div><span class="chip '+(released?'ok':(receiptMissing||clockHold)?'wait':styles[row.state])+'"><i></i>'+escape(released?'Handoff recorded':clockHold?'Paid · pickup paused':row.needs_review?'Needs review':receiptMissing?'Receipt not verified':names[row.state])+'</span></div>'+
     '<div class="counter-item"><strong>'+escape(row.item)+'</strong><span>Booth 04</span></div>'+
     '<dl class="counter-balances"><div><dt>Order amount</dt><dd>'+escape(units(row.price_shannons))+' CKB</dd></div><div><dt>Booth received</dt><dd>'+escape(received)+'</dd></div></dl>'+
     '<div class="ticket-rule '+(row.state==='paid'&&!clockHold&&(!row.checkout_paused||canServe)?'':'no')+'">'+escape(copy)+'</div>'+

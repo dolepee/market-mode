@@ -4,7 +4,7 @@ from contextvars import ContextVar
 import argparse, hashlib, hmac, http.server, json, os, pathlib, re, secrets, sqlite3, threading, time, urllib.request, uuid
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
-from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, utc_stamp, validated_checkout_receipt, verified_checkout_time
+from shift_report import MAX_FEE, ShiftSnapshotError, ShiftWindowError, review_shift, saved_dispatch_snapshot, valid_dispatch_snapshot, utc_stamp, validated_checkout_receipt, verified_checkout_time
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -226,15 +226,19 @@ class Store:
         visible=("paid" if state=="settled" else "confirmed_unpaid" if state=="failed"
                  else "uncertain" if state in UNCERTAIN else "not_sent")
         quote=self._shown_quote(row["id"],row) if not cashier and state=="ready" else None
+        missing_baseline=((state in UNCERTAIN or (state=="settled" and receipt is None))
+                          and row["served_at"] is None and saved_dispatch_snapshot(row) is None)
         return {
-            "mode":"native-devnet","id":row["id"],"pickup_code":row["pickup"],"item":PRODUCTS[row["sku"]]["name"],
+            "mode":"native-devnet","id":row["id"],"pickup_code":row["pickup"],"item":PRODUCTS.get(row["sku"],{}).get("name","Order details unavailable"),
             "sku":row["sku"],"price_shannons":row["price"],"max_fee_shannons":MAX_FEE,"created_at":row["created"],
             "state":visible,"can_check_quote":not cashier and state=="ready",
             "can_pay":not cashier and state=="ready" and bool(quote and quote["status"]=="available"),
-            "quote":quote,"can_serve":cashier and receipt is not None and not time_hold and row["served_at"] is None,
+            "quote":quote,"can_serve":cashier and row["sku"] in PRODUCTS and receipt is not None and not time_hold and row["served_at"] is None,
             "pickup_clock_check":time_hold,
             "payment_hash":row["payment_hash"],"payer":row["payer"],"vendor":row["vendor"],"fee_shannons":row["fee"],
-            "reason":row["reason"],"checked_at":row["checked"],"served_at":row["served_at"],
+            "reason":("No trusted pre-payment channel record. Keep the original order for review; do not retry, refund automatically, or hand over."
+                      if missing_baseline else row["reason"]),
+            "needs_review":missing_baseline,"checked_at":row["checked"],"served_at":row["served_at"],
             "receipt":receipt,
         }
 
@@ -372,6 +376,8 @@ class Store:
                     return outcome("unavailable","This booth’s channel records could not be matched.")
                 if any(z[k] for z in (x,y) for k in ("pending","hold_out","hold_in")):
                     return outcome("unavailable","A transfer is still being checked on this booth’s route.")
+            if not valid_dispatch_snapshot(snapshot):
+                return outcome("unavailable","This booth’s channel records could not be matched.")
             buyer=snapshot["buyer"]["router"]["local"]
             booth=snapshot["router"]["vendor"]["local"]
             if min(buyer,booth)<row["price"]:
@@ -446,6 +452,8 @@ class Store:
                 if existing["state"]!="ready":
                     return self.preview(existing)
                 raise CheckoutError("This order was not sent. "+checked["message"])
+            if not valid_dispatch_snapshot(snapshot):
+                raise CheckoutError("This order was not sent. The original channel record could not be verified.")
             still=self._shown_quote(oid)
             if not still or still["id"]!=quote_id or still["status"]!="available":
                 raise CheckoutError("This order was not sent. The quote expired during verification.")
@@ -477,7 +485,10 @@ class Store:
         # Only reads/validates the original payment; cancelling a known failed invoice cannot dispatch a replacement.
         with self.lock:
             row=self.get(oid)
-            if row["state"] not in UNCERTAIN or not row["prior"]:
+            if row["state"] not in UNCERTAIN:
+                return row
+            before=saved_dispatch_snapshot(row)
+            if before is None:
                 return row
             keys=json.loads(row["keys"])
             try:
@@ -503,7 +514,7 @@ class Store:
                         except RpcError:
                             return self.get(oid)
                     fee=number(p["fee"])
-                    if vendor in ("Cancelled","Expired") and prove_unpaid(json.loads(row["prior"]),snapshots(keys),fee):
+                    if vendor in ("Cancelled","Expired") and prove_unpaid(before,snapshots(keys),fee):
                         terminal_stamp=utc()
                         if self.order_time_ready(row,terminal_stamp,dispatched=True):
                             self.update(oid,state="failed",vendor=vendor,fee=0,reason="The original invoice failed, and no charge was found.",checked=terminal_stamp)
@@ -513,7 +524,7 @@ class Store:
                         self.update(oid,state="verifying",vendor=vendor,reason="Waiting for the booth and buyer records to confirm that nothing was charged.",checked=utc())
                 elif payer=="Success" and vendor=="Paid":
                     fee=number(p["fee"])
-                    checks=prove(json.loads(row["prior"]),snapshots(keys),row["price"],fee) if 0<=fee<=MAX_FEE else None
+                    checks=prove(before,snapshots(keys),row["price"],fee) if 0<=fee<=MAX_FEE else None
                     if checks:
                         stamp=utc()
                         receipt={"order_id":oid,"pickup_code":row["pickup"],"payment_hash":row["payment_hash"],"settled_at":stamp,"asset":"CKB local devnet","merchant_shannons":row["price"],"routing_fee_shannons":fee,"buyer_total_shannons":row["price"]+fee,"vendor_node":keys["vendor"],"payer_rpc":payer,"vendor_rpc":vendor,"mirrored_commitments":checks}
@@ -530,45 +541,58 @@ class Store:
     def cashier_queue(self):
         # One read transaction across both lanes, never reconciles, pays or grants.
         # Customer pickup codes remain outside this bulk view.
-        with self.lock, self.db:
-            rows=self.db.execute(
-                '''WITH ranked AS (
-                    SELECT id, sku, created, state, payer, vendor, receipt, payment_hash, pickup, price, fee, keys, prior, dispatched_at,
-                           ROW_NUMBER() OVER (
-                             PARTITION BY CASE WHEN state='settled' THEN 1 ELSE 0 END
-                             ORDER BY created ASC,id ASC
-                           ) AS pos
-                    FROM booth_orders
-                    WHERE served_at IS NULL AND (
-                      state IN ('settled','paying','verifying')
-                    )
-                ) SELECT * FROM ranked WHERE pos<=31 ORDER BY created ASC,id ASC'''
-            ).fetchall()
+        try:
+            with self.lock, self.db:
+                self.db.execute("BEGIN")
+                if self.db.execute("PRAGMA quick_check(1)").fetchone()[0]!="ok":
+                    raise CheckoutError("Queue unavailable: booth ledger verification failed.",503)
+                rows=self.db.execute(
+                    '''WITH ranked AS (
+                        SELECT id, sku, created, state, payer, vendor, receipt, payment_hash, pickup, price, fee, keys, prior, dispatched_at,
+                               CASE WHEN state='settled' THEN 'ready' ELSE 'checking' END AS group_name,
+                               ROW_NUMBER() OVER (
+                                 PARTITION BY CASE WHEN state='settled' THEN 1 ELSE 0 END
+                                 ORDER BY created ASC,id ASC
+                               ) AS pos
+                        FROM booth_orders
+                        WHERE served_at IS NULL AND state IN ('settled','paying','verifying')
+                    ) SELECT * FROM ranked WHERE pos<=301 ORDER BY created ASC,id ASC'''
+                ).fetchall()
+        except sqlite3.DatabaseError:
+            raise CheckoutError("Queue unavailable: booth ledger verification failed.",503) from None
         stamp=utc()
         observed=utc_stamp(stamp)
-        lanes={"ready":[],"checking":[]}
-        clipped={"ready":False,"checking":False}
+        lanes={"ready":[],"checking":[],"review":[]}
+        clipped={name:False for name in lanes}
+        scan_limited=False
         for row in rows:
-            lane="ready" if row["state"]=="settled" else "checking"
+            if row["pos"]>300:
+                scan_limited=True
+                continue
+            lane=row["group_name"]
+            named=(isinstance(row["id"],str) and ORDER_ID.fullmatch(row["id"]) is not None)
+            label=PRODUCTS.get(row["sku"],{}).get("name","Order details unavailable")
+            entry={"item":label,"reference":row["id"].split("-",1)[0].upper() if named else None,"opened_at":None}
             try:
-                if row["sku"] not in PRODUCTS or not ORDER_ID.fullmatch(row["id"]):
+                if row["sku"] not in PRODUCTS or not named:
                     raise ValueError("Order label is invalid.")
                 created=utc_stamp(row["created"])
                 if created>observed:
                     raise ValueError("Order time is ahead of the snapshot.")
+                entry["opened_at"]=row["created"]
                 if lane=="ready":
                     receipt=validated_checkout_receipt(row)
                     if receipt is None or not self.pickup_time_valid(row,receipt,stamp):
                         raise ValueError("Receipt or verification timestamp is invalid.")
+                elif not self.order_time_ready(row,stamp,dispatched=True) or saved_dispatch_snapshot(row) is None:
+                    raise ValueError("Original channel record missing.")
             except (KeyError,TypeError,ValueError):
-                raise CheckoutError("Queue verification unavailable. Look up the customer’s original code.",503) from None
+                lane="review"
             if len(lanes[lane])==30:
                 clipped[lane]=True
                 continue
-            lanes[lane].append({"item":PRODUCTS[row["sku"]]["name"],
-                                "reference":row["id"].split("-",1)[0].upper(),
-                                "opened_at":row["created"]})
-        return {**lanes,"clipped":clipped}
+            lanes[lane].append(entry)
+        return {**lanes,"clipped":clipped,"scan_limited":scan_limited}
 
     def cashier_lookup(self,code):
         if not isinstance(code,str) or not PICKUP.fullmatch(code):
@@ -598,7 +622,7 @@ class Store:
                 return {"result":"already_served","order":self.preview(ordered,cashier=True)}
             receipt=validated_checkout_receipt(ordered)
             stamp=utc()
-            if receipt is None or not self.pickup_time_valid(ordered,receipt,stamp):
+            if ordered["sku"] not in PRODUCTS or receipt is None or not self.pickup_time_valid(ordered,receipt,stamp):
                 return {"result":"not_released","order":self.preview(ordered,cashier=True)}
             changed=self.db.execute("""UPDATE booth_orders SET served_at=?
                 WHERE id=? AND pickup=? AND state='settled' AND receipt=? AND served_at IS NULL""",

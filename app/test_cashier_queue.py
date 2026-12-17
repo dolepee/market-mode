@@ -21,23 +21,68 @@ class QueueIntegrity(unittest.TestCase):
             self.store.db.execute("UPDATE booth_orders SET receipt=? WHERE id=?",
                 (None if receipt is None else json.dumps(receipt),self.order["id"]))
 
-    def unavailable(self):
+    def held(self):
+        lanes=self.store.cashier_queue()
+        self.assertEqual(lanes["ready"],[])
+        self.assertEqual(len(lanes["review"]),1)
+
+    def test_one_invalid_record_does_not_hide_valid_pickup(self):
+        f=self.fixture
+        f.rail.channel_reads=checkout.views()
+        other=f.order(checkout.BUYER_B)
+        other_paid=self.store.pay(checkout.BUYER_B,other["id"],f.quote_key(other,checkout.BUYER_B))
+        self.assertEqual(other_paid["state"],"paid")
+        self.replace_receipt(None)
+        lanes=self.store.cashier_queue()
+        self.assertEqual([r["reference"] for r in lanes["ready"]],[other["id"].split("-")[0].upper()])
+        self.assertEqual(len(lanes["review"]),1)
+        self.assertEqual(self.store.handoff(self.order["id"],self.order["pickup_code"])["result"],"not_released")
+        self.assertEqual(self.store.handoff(other["id"],other["pickup_code"])["result"],"granted")
+        self.assertEqual(self.store.handoff(other["id"],other["pickup_code"])["result"],"already_served")
+        self.assertEqual(f.rail.sent,2)
+
+    def test_original_payment_without_saved_baseline_stays_held(self):
+        f=self.fixture
+        f.rail.channel_reads=checkout.views()
+        f.rail.arrive=False
+        pending=f.order(checkout.BUYER_B)
+        self.assertEqual(self.store.pay(checkout.BUYER_B,pending["id"],f.quote_key(pending,checkout.BUYER_B))["state"],"uncertain")
+        with self.store.db:
+            self.store.db.execute("UPDATE booth_orders SET prior=NULL,payer='Success',vendor='Paid' WHERE id=?",(pending["id"],))
+        with patch("market.rpc",side_effect=AssertionError("Held legacy lookup must not call a rail")):
+            looked=self.store.cashier_lookup(pending["pickup_code"])
+            self.assertEqual(looked["state"],"uncertain")
+            self.assertTrue(looked["needs_review"])
+            self.assertIsNone(looked["receipt"])
+            self.assertFalse(looked["can_serve"])
+            self.assertIn("pre-payment channel record",looked["reason"])
+            self.assertEqual(self.store.handoff(pending["id"],pending["pickup_code"])["result"],"not_released")
+        lanes=self.store.cashier_queue()
+        self.assertEqual(len(lanes["review"]),1)
+        self.assertEqual(len(lanes["ready"]),1)
+        self.assertEqual(lanes["checking"],[])
+        another=self.store.make(checkout.BUYER_A,"espresso","00000000-0000-4000-8000-abcdef12345f")
+        self.assertEqual(self.store.quote(checkout.BUYER_A,another["id"])["quote"]["status"],"unavailable")
+        self.assertEqual(f.rail.sent,2)
+
+    def test_global_ledger_error_does_not_serve_partial_queue(self):
+        self.store.db.close()
         with self.assertRaises(CheckoutError) as caught:
             self.store.cashier_queue()
         self.assertEqual(caught.exception.status,503)
-        self.assertIn("Queue verification unavailable",str(caught.exception))
+        self.assertIn("ledger verification failed",str(caught.exception))
 
     def test_normal_ready_row_and_missing_receipt_are_not_equivalent(self):
         self.assertEqual(len(self.store.cashier_queue()["ready"]),1)
         self.replace_receipt(None)
-        self.unavailable()
+        self.held()
         self.assertEqual(self.fixture.rail.sent,1)
 
     def test_malformed_early_and_future_verification_times_fail_closed(self):
         for when in ("not-a-time","2026-02-30T00:00:00Z","2000-01-01T00:00:00Z","2099-01-01T00:00:00Z"):
             with self.subTest(when=when):
                 self.replace_receipt({**self.paid["receipt"],"settled_at":when})
-                self.unavailable()
+                self.held()
         self.assertEqual(self.fixture.rail.sent,1)
 
     def test_clock_correction_pauses_pickup_keeps_payment_and_allows_one_recovery(self):
@@ -45,7 +90,7 @@ class QueueIntegrity(unittest.TestCase):
         code=self.order["pickup_code"]
         self.assertTrue(self.store.cashier_lookup(code)["can_serve"])
         with patch("market.utc",return_value="2000-01-01T00:00:00Z"):
-            self.unavailable()
+            self.held()
             cashier=self.store.cashier_lookup(code)
             buyer=self.store.read(checkout.BUYER_A,oid)
             for row in (buyer,cashier):
