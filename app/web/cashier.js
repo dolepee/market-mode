@@ -14,10 +14,52 @@ async function api(path,data){
 }
 const status=text=>{$('cashier-message').textContent=text};
 function remember(code){try{if(code)sessionStorage.setItem(remembered,code);else sessionStorage.removeItem(remembered)}catch{}}
+let queueVersion=0;
+function clearQueue(){
+  $('queue-ready').replaceChildren();
+  $('queue-checking').replaceChildren();
+}
+async function refreshQueue(){
+  const v=++queueVersion;
+  clearQueue();
+  $('queue-message').textContent='Checking booth queue…';
+  try{
+    const data=await api('/api/cashier/queue');
+    if(v!==queueVersion)return;
+    for(const lane of ['ready','checking']){
+      const target=$('queue-'+lane);
+      for(const row of data[lane]){
+        const item=document.createElement('li');
+        const opened=new Date(row.opened_at);
+        const when=Number.isNaN(opened.getTime())?'time unavailable':opened.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',timeZone:'UTC'})+' UTC';
+        item.textContent=row.item+' · Order '+row.reference+' · '+when;
+        target.appendChild(item);
+      }
+      if(data[lane].length){
+        const button=document.createElement('button');
+        button.type='button';button.textContent='Look up customer code';
+        button.addEventListener('click',()=>$('pickup-input').focus());
+        const action=document.createElement('li');action.appendChild(button);target.appendChild(action);
+      }else{
+        const empty=document.createElement('li');empty.textContent='None';target.appendChild(empty);
+      }
+    }
+    $('queue-message').textContent=data.clipped.ready||data.clipped.checking?'Showing the oldest 30 per group.':'';
+  }catch(e){
+    if(v!==queueVersion)return;
+    clearQueue();
+    if(e.status===401){authenticated(false);return;}
+    $('queue-message').textContent='Queue unavailable. Use the original customer code.';
+  }
+}
 function authenticated(on){
   $('auth-wait').hidden=true;
   $('cashier-unlock').hidden=on;
   $('pickup-form').hidden=!on;
+  $('cashier-queue').hidden=!on;
+  if(on){void refreshQueue()}
+  else{++queueVersion;clearQueue();$('queue-message').textContent=''}
+
   if(!on){selected=null;grant=null;draw()}
 }
 /* Presentation only. The cashier's release decision is unchanged. */
@@ -102,7 +144,7 @@ async function lookup(event){
     const row=await api('/api/cashier/lookup',{pickup_code:code});
     if(my!==revision)return;
     if(row.pickup_code!==code)throw new Error('The lookup did not match this pickup code.');
-    selected=row;remember(code);
+    selected=row;remember(code);void refreshQueue();
   }catch(error){
     if(my!==revision)return;
     if(error.status===401)authenticated(false);
@@ -119,7 +161,7 @@ async function handoff(){
     const response=await api('/api/cashier/handoff',{order_id:id,pickup_code});
     if(my!==revision)return;
     if(response.order.id!==id||response.order.pickup_code!==pickup_code)throw new Error('The response did not match this order.');
-    selected=response.order;grant=response.result;
+    selected=response.order;grant=response.result;void refreshQueue();
     status(grant==='granted'?'One handoff granted for '+pickup_code+'.':grant==='already_served'?'Handoff was already recorded.':'No handoff was granted.');
   }catch(error){
     if(my!==revision)return;
@@ -133,6 +175,7 @@ $('pickup-input').addEventListener('input',()=>{
   revision++;selected=null;grant=null;pending=false;remember(null);status('');draw();
 });
 $('pickup-form').addEventListener('submit',lookup);
+$('queue-refresh').addEventListener('click',refreshQueue);
 $('cashier-unlock').addEventListener('submit',async e=>{
   e.preventDefault();const input=$('setup-code');const code=input.value.trim();input.value='';
   try{await api('/api/cashier/unlock',{setup_code:code});authenticated(true);status('');$('pickup-input').focus()}

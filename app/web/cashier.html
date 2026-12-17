@@ -48,6 +48,17 @@
         </div>
         <p id="lookup-hint" class="muted">Use the code on the customer’s checkout, not a screenshot of a paid receipt.</p>
       </form>
+      <section id="cashier-queue" aria-labelledby="queue-heading" hidden>
+        <h3 id="queue-heading">Booth queue</h3>
+        <p class="muted">Ask for the customer’s pickup code. A queue entry cannot release an order.</p>
+        <button id="queue-refresh" type="button">Refresh queue</button>
+        <p id="queue-message" class="muted" role="status"></p>
+        <h4>Ready for pickup</h4>
+        <ul id="queue-ready"></ul>
+        <h4>Payment still being checked</h4>
+        <p class="muted">Check the original payment. Do not retry it or hand anything over.</p>
+        <ul id="queue-checking"></ul>
+      </section>
       <p id="cashier-message" class="form-message" role="status" aria-live="polite"></p>
     </div>
     <div id="cashier-order" class="card counter-ticket" aria-live="polite" aria-atomic="false">
