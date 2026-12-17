@@ -2,6 +2,12 @@
 """Private experimental Booth route binding. No LAN launcher or publication."""
 import contextlib
 import dataclasses
+import errno
+import json
+import http.server
+import pathlib
+import threading
+import urllib.error
 import hmac
 import secrets
 import sqlite3
@@ -47,13 +53,17 @@ class SharedPayerStore(market.Store):
             persisted=self.db.execute("SELECT DISTINCT slot,pubkey FROM booth_payer_bindings")
             if any(self.payer_slots[row["slot"]].pubkey!=row["pubkey"] for row in persisted):
                 raise ValueError("Existing checkout bindings disagree with the configured pinned payers.")
-        for profile in self.payer_slots.values():
-            token=market.BUYER_PORT.set(profile.port)
-            try:
-                if market.role_info("buyer")["pubkey"]!=profile.pubkey:
-                    raise market.CheckoutError("A configured buyer node did not match its pinned key.",503)
-            finally:
-                market.BUYER_PORT.reset(token)
+        try:
+            for profile in self.payer_slots.values():
+                token=market.BUYER_PORT.set(profile.port)
+                try:
+                    if market.role_info("buyer")["pubkey"]!=profile.pubkey:
+                        raise market.CheckoutError("A configured buyer node did not match its pinned key.",503)
+                finally:
+                    market.BUYER_PORT.reset(token)
+        except Exception:
+            self.db.close()
+            raise
 
     def bind_new(self, random_owner, expected_slot):
         if not market.SESSION.fullmatch(random_owner) or expected_slot not in self.payer_slots:
@@ -127,9 +137,97 @@ class SharedPayerStore(market.Store):
             except (market.RpcError,market.CheckoutError):
                 return row
 
+def _transport_refusal(error):
+    cause=error.__cause__
+    if isinstance(cause, urllib.error.URLError) and not isinstance(cause, urllib.error.HTTPError):
+        cause=cause.reason
+    return isinstance(cause, TimeoutError) or (
+        isinstance(cause,OSError) and cause.errno==errno.ECONNREFUSED)
+
+
+class CashierRecovery(market.Store):
+    """Paused checkout: one atomic pickup from previously verified local evidence."""
+    cashier_recovery=True
+
+    def __init__(self,database,payer_slots,*,router_key,vendor_key):
+        work=dict(payer_slots)
+        keys=[router_key,vendor_key]
+        if (set(work)!={"buyer_a","buyer_b"}
+            or any(not isinstance(v,Payer) or type(v.port) is not int or not 1024<=v.port<=65535
+                   or v.port in {market.PORTS[r] for r in ("chain","router","vendor")}
+                   or not isinstance(v.pubkey,str) for v in work.values())
+            or len({v.port for v in work.values()})!=2):
+            raise ValueError("Use two distinct configured payer routes.")
+        keys += [v.pubkey for v in work.values()]
+        if any(not isinstance(k,str) or not market.PUBKEY.fullmatch(k) for k in keys) or len(set(keys))!=4:
+            raise ValueError("Require distinct independently pinned payer, relay and booth keys.")
+        self.payer_slots=MappingProxyType(work)
+        self.router_key,self.vendor_key=router_key,vendor_key
+        self.report_database=pathlib.Path(database).resolve(strict=True)
+        self.lock=threading.RLock()
+        self.db=sqlite3.connect(self.report_database.as_uri()+"?mode=rw",uri=True,check_same_thread=False,timeout=5)
+        self.db.row_factory=sqlite3.Row
+        try:
+            if self.db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
+                raise market.CheckoutError("The checkout ledger is not readable and healthy.",503)
+            if not self.db.execute("SELECT 1 FROM booth_orders LIMIT 1").fetchone():
+                raise market.CheckoutError("Pickup-only recovery needs an existing booth ledger.",503)
+            for row in self.db.execute("SELECT slot,pubkey FROM booth_payer_bindings"):
+                if row["slot"] not in work or work[row["slot"]].pubkey!=row["pubkey"]:
+                    raise market.CheckoutError("Stored buyer identity does not match the configured route.",503)
+            for role,key in (("router",router_key),("vendor",vendor_key)):
+                if market.role_info(role)["pubkey"]!=key:
+                    raise market.CheckoutError("A live booth route identity did not match its pinned key.",503)
+            unavailable=0
+            for profile in work.values():
+                token=market.BUYER_PORT.set(profile.port)
+                try:
+                    if market.role_info("buyer")["pubkey"]!=profile.pubkey:
+                        raise market.CheckoutError("A live buyer identity did not match its pinned key.",503)
+                except market.RpcError as error:
+                    if not _transport_refusal(error):
+                        raise
+                    unavailable+=1
+                finally:
+                    market.BUYER_PORT.reset(token)
+            if unavailable!=1:
+                raise market.CheckoutError("Cashier recovery requires exactly one unavailable payer and one verified payer.",503)
+        except Exception:
+            self.db.close()
+            raise
+
+    def handoff_identity_valid(self,row):
+        binding=self.db.execute("SELECT slot,pubkey FROM booth_payer_bindings WHERE owner=?",(row["owner"],)).fetchone()
+        profile=self.payer_slots.get(binding["slot"]) if binding else None
+        if profile is None or binding["pubkey"]!=profile.pubkey:
+            return False
+        try:
+            pins=json.loads(row["keys"])
+        except (ValueError,TypeError):
+            return False
+        return pins=={"buyer":profile.pubkey,"router":self.router_key,"vendor":self.vendor_key}
+
+    def preview(self,row,cashier=False):
+        if not self.handoff_identity_valid(row):
+            raise market.CheckoutError("Stored checkout identities could not be verified.",503)
+        result=super().preview(row,cashier=cashier)
+        result["checkout_paused"]=True
+        return result
+
+    def reconcile(self,order):
+        # Status is from this ledger only; never consult or change payment rails in pickup-only mode.
+        return self.get(order)
+
+    def _locked(self,*args,**kwargs):
+        raise market.CheckoutError("New checkout is paused. Use the original verified pickup only.",503)
+
+    bind_new=make=quote=pay=update=cashier_queue=current=read=active_pickup_tickets=_locked
+
+
 def ingress(db, slot, port, cashier_key, authority):
     """Loopback-only HTTPS review ingress. A future LAN bridge needs separate admission."""
-    if slot not in {*db.payer_slots, "cashier"}:
+    recovery=getattr(db,"cashier_recovery",False)
+    if (recovery and slot!="cashier") or slot not in {*db.payer_slots, "cashier"}:
         raise ValueError("Unknown ingress lane.")
     origin="https://"+authority
     origin_parts=urlsplit(origin)
@@ -148,6 +246,11 @@ def ingress(db, slot, port, cashier_key, authority):
             if not self.path.startswith("/") or self.path.startswith("//") or self.command not in {"GET","POST"}:
                 self.send_error(403);return False
             path=urlsplit(self.path).path
+            if recovery:
+                allowed_get={"/cashier","/cashier.js","/api/cashier/status",*fixed_files}
+                allowed_post={"/api/cashier/unlock","/api/cashier/lookup","/api/cashier/handoff"}
+                if (self.command=="GET" and path not in allowed_get) or (self.command=="POST" and path not in allowed_post):
+                    self.send_error(503);return False
             cashier_path=path in {"/cashier","/cashier/shift","/cashier.js","/shift.js"} or path.startswith("/api/cashier/")
             buyer_path=path in {"/","/app.js","/api/status","/api/orders"} or path.startswith("/api/orders/")
             if path not in fixed_files and not (cashier_path if slot=="cashier" else buyer_path):
@@ -183,3 +286,42 @@ def ingress(db, slot, port, cashier_key, authority):
             except (market.CheckoutError,market.RpcError) as exc:
                 return self.fail(exc)
     return ScopedBuyer
+
+
+@contextlib.contextmanager
+def shared_https_checkout(database,payer_slots,ports,cashier_key,tls,*,router_key,vendor_key):
+    """Use normal shared checkout, or only authenticated pickup after one genuine payer outage."""
+    try:
+        for profile in payer_slots.values():
+            token=market.BUYER_PORT.set(profile.port)
+            try:
+                if market.role_info("buyer")["pubkey"]!=profile.pubkey:
+                    raise market.CheckoutError("A configured buyer node did not match its pinned key.",503)
+            finally:
+                market.BUYER_PORT.reset(token)
+        db=SharedPayerStore(database,payer_slots)
+    except market.RpcError as error:
+        if not _transport_refusal(error):
+            raise
+        db=CashierRecovery(database,payer_slots,router_key=router_key,vendor_key=vendor_key)
+    servers=[]
+    try:
+        active={"cashier":ports["cashier"]} if isinstance(db,CashierRecovery) else ports
+        for lane,port in active.items():
+            server=http.server.ThreadingHTTPServer(("127.0.0.1",port),
+                ingress(db,lane,port,cashier_key,f"127.0.0.1:{port}"))
+            try:
+                server.socket=tls.wrap_socket(server.socket,server_side=True)
+                thread=threading.Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+            except Exception:
+                server.server_close()
+                raise
+            servers.append((server,thread))
+        yield db
+    finally:
+        for server,thread in servers:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        db.db.close()

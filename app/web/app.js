@@ -161,7 +161,9 @@ function renderOrder() {
 function renderEarlierPickups(){
   const section=$('active-pickup'), list=$('active-pickup-list');
   const tickets=activePickupTickets.filter(t=>t.id!==current?.id);
-  const markup=tickets.map(t=>'<li><span>'+escape(t.item)+'</span><strong>'+escape(t.pickup_code)+'</strong></li>').join('');
+  const markup=tickets.map(t=>'<li><span>'+escape(t.item)+'</span><strong>'+
+    (t.pickup_clock_check===true?'Paid · pickup paused. Do not pay again.':escape(t.pickup_code))+
+    '</strong></li>').join('');
   if(list.dataset.markup!==markup){list.dataset.markup=markup;list.innerHTML=markup}
   section.hidden=!tickets.length;
 }

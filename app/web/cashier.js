@@ -121,12 +121,15 @@ function draw(){
     clockHold?'Payment verified. Do not hand over until the booth clock agrees with the receipt. Do not ask for payment again.':
     receiptMissing?'Receipt not verified. Do not hand over. Check the original order.':
     row.state==='paid'?'Match the pickup code and item. Confirm once when ready to hand it over.':'No payment has been sent by this app. Do not hand over.';
+  if(row.checkout_paused&&!released) copy=(canServe?
+    'New checkout is paused. This saved payment is verified. Confirm this pickup once.':
+    'New checkout is paused. Do not hand over or ask the buyer to pay again.');
   if(released) copy=grant==='granted'?'Handoff confirmed for this code. Hand over this order once.':'Handoff already recorded. Do not hand over again. If delivery is unclear, ask the booth lead.';
   const received=row.receipt?units(row.receipt.merchant_shannons)+' CKB':row.state==='confirmed_unpaid'?'0 CKB':'Not confirmed';
   station.innerHTML='<div class="receipt-top"><div><div class="eyebrow">MATCHED PICKUP</div><h3 id="matched-code">'+escape(row.pickup_code)+'</h3></div><span class="chip '+(released?'ok':(receiptMissing||clockHold)?'wait':styles[row.state])+'"><i></i>'+escape(released?'Handoff recorded':clockHold?'Paid · pickup paused':receiptMissing?'Receipt not verified':names[row.state])+'</span></div>'+
     '<div class="counter-item"><strong>'+escape(row.item)+'</strong><span>Booth 04</span></div>'+
     '<dl class="counter-balances"><div><dt>Order amount</dt><dd>'+escape(units(row.price_shannons))+' CKB</dd></div><div><dt>Booth received</dt><dd>'+escape(received)+'</dd></div></dl>'+
-    '<div class="ticket-rule '+(row.state==='paid'&&!clockHold?'':'no')+'">'+escape(copy)+'</div>'+
+    '<div class="ticket-rule '+(row.state==='paid'&&!clockHold&&(!row.checkout_paused||canServe)?'':'no')+'">'+escape(copy)+'</div>'+
     (row.reason&&!released?'<p class="order-mini">'+escape(row.reason)+'</p>':'')+
     (canServe?'<button type="button" class="cta" id="confirm-handoff">Confirm handoff</button>':'')+
     ((row.state==='uncertain'||receiptMissing||clockHold)&&!pending?'<button type="button" class="cta alt" id="check-original">Check original payment</button>':'')+

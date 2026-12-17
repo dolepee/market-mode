@@ -255,9 +255,15 @@ class Store:
                 if not PICKUP.fullmatch(row["pickup"]) or row["sku"] not in PRODUCTS:
                     continue
                 receipt=validated_checkout_receipt(row)
-                if receipt is None or not self.pickup_time_valid(row,receipt,observed):
+                if receipt is None:
                     continue
-                tickets.append({"id":row["id"],"pickup_code":row["pickup"],"item":PRODUCTS[row["sku"]]["name"]})
+                item={"id":row["id"],"item":PRODUCTS[row["sku"]]["name"]}
+                if self.pickup_time_valid(row,receipt,observed):
+                    tickets.append({**item,"pickup_code":row["pickup"]})
+                elif self.pickup_time_valid(row,receipt,receipt["settled_at"]):
+                    # Payment chronology is internally valid. The current clock is
+                    # behind it. Keep this buyer's paid history visible, not ready.
+                    tickets.append({**item,"pickup_clock_check":True})
             return tickets
 
     def read(self,owner,oid):
@@ -573,6 +579,9 @@ class Store:
                 raise CheckoutError("No order matches that pickup code.",404)
             return self.preview(self.reconcile(row["id"]),cashier=True)
 
+    def handoff_identity_valid(self,row):
+        return True
+
     def handoff(self,oid,code):
         if not isinstance(oid,str) or not ORDER_ID.fullmatch(oid) or not isinstance(code,str) or not PICKUP.fullmatch(code):
             raise CheckoutError("Look up the pickup code again.",400)
@@ -583,6 +592,8 @@ class Store:
             ordered=self.get(oid)
             if ordered["pickup"]!=code:
                 raise CheckoutError("No order matches that pickup code.",404)
+            if not self.handoff_identity_valid(ordered):
+                raise CheckoutError("The saved booth or buyer identity does not match.",503)
             if ordered["served_at"] is not None:
                 return {"result":"already_served","order":self.preview(ordered,cashier=True)}
             receipt=validated_checkout_receipt(ordered)

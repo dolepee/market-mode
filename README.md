@@ -4,9 +4,9 @@ Built by [dolepee](https://github.com/dolepee). Local Fiber development-lab chec
 
 ## What it does
 
-Two separately funded payer sessions can make devnet payments through a local Fiber relay and one shared cashier ledger after chain RPC is unavailable. The cashier can record a pickup once only when the original invoice and saved channel evidence agree. If the relay is unavailable or a payment is uncertain, an item is not released. No mainnet funds, automatic refunds, live venue pilot, or physical phone result is claimed.
+Two separately funded payer sessions can make devnet payments through a local Fiber relay and one shared cashier ledger while CKB chain RPC is unavailable. The buyer's funding and an available local route are still required. Relay loss stops new sends. An unresolved original also pauses new sends sharing the route: keep the original, don't pay again, and don't release that order. With the cashier already running, an earlier verified order can still be collected if its saved invoice, channel evidence and recorded times agree. The app records a pickup once; that record isn't proof that goods changed hands.
 
-The [recorded checkout](https://market-mode.dolepee.com/walkthrough/) is a separate public demonstration surface. It does not execute a payment. This source snapshot does not include internal operator setup, private reports, old Git history, captured receipts, raw logs, keys, or account data.
+The [Judge Desk](https://market-mode.dolepee.com/walkthrough/) serves recorded playback, not a live checkout. The [native lab evidence report](https://market-mode.dolepee.com/report/) describes an earlier controlled run, not a fresh native test of every later source change. No mainnet funds, automatic refunds, live venue pilot, or physical phone result is claimed. This source snapshot does not include internal operator setup, private reports, old Git history, captured receipts, raw logs, keys, or account data.
 
 ## Offline tests
 
@@ -34,6 +34,10 @@ unshare --user --map-root-user --net python3 -B "$SOURCE/qa/review-shared-native
 ```
 
 The fixture uses synthetic local test accounts, loopback-only disposable HTTPS, and no outside routes; its local temporary files must not be shared. Do not disable the isolation checks or substitute production credentials.
+
+## One-payer cold restart
+
+The isolated shared HTTPS launcher can boot a cashier-only listener when exactly one configured buyer RPC is unreachable at transport level, the other buyer and pinned relay/booth identities verify, and the saved booth ledger is healthy. Buyer listeners, payment, quotes, status reconciliation and the bulk queue are paused. Unlock the cashier if prompted and look up the original code. Only an already verified receipt with the pinned buyer/relay/booth identities and coherent timestamps can record one pickup. Do not request another payment. The offline payer returning does not re-enable checkout on its own; restart the launcher normally after the original route is healthy. An identity mismatch or unavailable relay/booth prevents this fallback.
 
 ## Attribution and rights
 
